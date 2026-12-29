@@ -86,7 +86,7 @@ def test_post_non_json_body_returns_400(client):
 
 
 def test_get_schedule_reflects_queue(client):
-    client.post("/rnk/schedule", json={"move": 1})
+    client.post("/rnk/schedule", json={"move": 30})
     client.post("/rnk/schedule", json={"rotate": 10})
     time.sleep(0.05)
 
@@ -118,9 +118,14 @@ def test_stop_clears_queue(client):
     assert data["status"] == "stopped"
     assert data["cleared"] >= 1
 
-    # After stopping, the queue is empty and the robot is idle.
-    time.sleep(0.05)
-    data = client.get("/rnk/schedule").get_json()
+    # After stopping (and the wheels settling), the queue is empty and
+    # the robot is idle.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        data = client.get("/rnk/schedule").get_json()
+        if not data["busy"]:
+            break
+        time.sleep(0.01)
     assert data["queue"] == []
     assert data["busy"] is False
 
@@ -164,14 +169,29 @@ def test_errors_reset_endpoint_clears_error(client, app):
     assert resp.status_code == 202
 
 
-def test_queue_full_returns_503(client, app):
-    scheduler = app.extensions["scheduler"]
-    # Fill the queue directly (bypassing the API) up to the limit.
-    for _ in range(scheduler._max_queue_size):
-        scheduler.enqueue("move", 1.0)
+def test_queue_full_returns_503(fake_ptz, fake_snapshot, fake_audio_player):
+    # Scheduler deliberately not started, so the worker can't drain the
+    # queue while it's being filled.
+    from app import create_app
+    from app.scheduler import CommandScheduler
+    from tests.conftest import FakeMotorDriver
 
-    resp = client.post("/rnk/schedule", json={"move": 1})
-    assert resp.status_code == 503
-    assert "full" in resp.get_json()["error"]
+    driver = FakeMotorDriver()
+    scheduler = CommandScheduler(driver, max_queue_size=3)
+    application = create_app(
+        driver=driver,
+        scheduler=scheduler,
+        ptz_controller=fake_ptz,
+        snapshot_source=fake_snapshot,
+        audio_player=fake_audio_player,
+    )
+    client = application.test_client()
+    try:
+        for _ in range(3):
+            assert client.post("/rnk/schedule", json={"move": 1}).status_code == 202
 
-    scheduler.stop()
+        resp = client.post("/rnk/schedule", json={"move": 1})
+        assert resp.status_code == 503
+        assert "full" in resp.get_json()["error"]
+    finally:
+        scheduler.shutdown()

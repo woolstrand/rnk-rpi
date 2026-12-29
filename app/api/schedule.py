@@ -9,6 +9,7 @@ Endpoints (mounted at ``/rnk``):
 """
 
 import math
+import queue
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -68,7 +69,8 @@ def schedule():
     """Enqueue a motion command.
 
     Accepts ``{"move": <cm>}`` or ``{"rotate": <deg>}``, plus an optional
-    ``"speed"`` (PWM duty cycle, (0, 1], default 0.4). Positive values
+    ``"speed"`` (fraction of the calibrated max wheel speed, (0, 1],
+    default 0.4). Positive values
     move forward / rotate clockwise; negative values move backward /
     rotate counter-clockwise. Commands execute strictly one by one, in
     the order received.
@@ -89,7 +91,7 @@ def schedule():
         return _error(str(exc), 400)
     except RuntimeError as exc:
         return _error(str(exc), 409)
-    except Exception:
+    except queue.Full:
         return _error("command queue is full", 503)
 
     return (

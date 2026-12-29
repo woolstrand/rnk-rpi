@@ -41,9 +41,8 @@ ENCODER_TICKS_PER_MOTOR_REV = 11
 #: One wheel revolution corresponds to GEAR_RATIO motor revolutions.
 GEAR_RATIO = 21.3
 
-#: Default PWM duty cycle (0.0 - 1.0] used when executing commands.
-#: Lower values are slower and quieter; higher values are faster but
-#: draw more current.
+#: Default speed for commands, as a fraction (0.0 - 1.0] of
+#: MAX_WHEEL_SPEED_TPS. Can be overridden per request via "speed".
 DEFAULT_SPEED = 0.4
 
 # ---------------------------------------------------------------------------
@@ -105,49 +104,98 @@ MAX_ROTATE_DEG = 3600.0
 #: Maximum number of commands allowed in the queue at once.
 MAX_QUEUE_SIZE = 100
 
-#: How often (seconds) the worker thread checks for a stop request
-#: while a command is running. Smaller = more responsive stop,
-#: slightly more CPU.
-STOP_CHECK_INTERVAL_S = 0.05
-
 # ---------------------------------------------------------------------------
-# Closed-loop trajectory control (encoder-based)
+# Closed-loop motion control (encoder-based)
 # ---------------------------------------------------------------------------
+#
+# Each command follows a trapezoidal speed profile: a virtual "planned
+# position" (in encoder ticks) accelerates, cruises and decelerates toward
+# the target. Each wheel runs its own PI controller that tracks that planned
+# position, on top of a feedforward duty derived from the planned speed.
+# The plan may never run more than MAX_LEAD_TICKS ahead of the slower
+# wheel, so when one wheel is held back (load, obstacle, stall) the plan
+# pauses and the other wheel waits instead of pivoting the platform.
+# See README "Calibration" for how to tune these.
 
-#: Master switch for the power-balancing compensation loop below. Set to
-#: False to drive both wheels open-loop (no duty adjustment at all) - e.g.
-#: to see what the platform's raw, uncorrected trajectory looks like.
-#: Stall/obstacle detection (further below) is independent of this and
-#: keeps running either way.
-POWER_BALANCE_ENABLED = False
+#: Control loop period, in seconds. Also bounds how quickly a stop
+#: request takes effect.
+CONTROL_INTERVAL_S = 0.02
 
-#: Tick difference between the two wheels' cumulative counts that
-#: triggers power-balancing compensation (one wheel's duty is nudged down,
-#: the other's up, to keep the wheels in step).
-TICK_BALANCE_THRESHOLD = 3
+#: CALIBRATE: wheel encoder ticks per second at 100% duty, platform on the
+#: floor. "speed" 1.0 plans for this speed; the feedforward duty assumes a
+#: linear duty->speed map between MIN_DUTY (0 ticks/s) and 1.0 (this).
+MAX_WHEEL_SPEED_TPS = 600.0
 
-#: Duty-cycle adjustment applied per tick of divergence beyond
-#: TICK_BALANCE_THRESHOLD.
-TICK_BALANCE_GAIN = 0.02
+#: CALIBRATE: lowest duty at which a wheel that's already turning keeps
+#: turning on the floor. Feedforward never commands less than this while
+#: the plan is moving, so the motors don't sit in their dead band.
+MIN_DUTY = 0.25
 
-#: Maximum duty-cycle adjustment compensation may apply to either wheel.
-MAX_SPEED_CORRECTION = 0.4
+#: Profile acceleration / deceleration, in ticks per second squared.
+#: Lower = gentler starts/stops and less wheel slip.
+ACCEL_TPS2 = 800.0
 
-#: Tick divergence between wheels beyond which compensation is considered
-#: unable to keep up (e.g. a wheel is blocked or slipping on an obstacle).
-STALL_DIVERGENCE_TICKS = 140
+#: Slowest planned speed (ticks/s) while the plan is still short of the
+#: target, so the final approach doesn't crawl indefinitely.
+MIN_PROFILE_TPS = 60.0
 
-#: How long (seconds) the trajectory may stay diverged beyond
-#: STALL_DIVERGENCE_TICKS, or either wheel may show no encoder progress
-#: at all, before the command is aborted as a stall/obstacle.
-STALL_TIMEOUT_S = 5.0
+#: How far (ticks) the plan may run ahead of the slower wheel.
+MAX_LEAD_TICKS = 20
+
+#: PI gains on per-wheel position error (planned - actual ticks):
+#: duty per tick, and duty per tick*second.
+POSITION_KP = 0.01
+POSITION_KI = 0.02
+
+#: Bound on the integral term's contribution to duty (anti-windup).
+INTEGRAL_LIMIT = 0.4
+
+#: A wheel that should be moving but hasn't produced a tick for
+#: KICK_AFTER_S is treated as standing still and gets at least
+#: START_KICK_DUTY, to break static friction (start, or resuming after
+#: waiting for the other wheel).
+KICK_AFTER_S = 0.1
+START_KICK_DUTY = 0.5
+
+#: Per-wheel stall handling: no ticks for WHEEL_STALL_BOOST_S while the
+#: wheel should be moving -> raise it to STALL_BOOST_DUTY; still nothing
+#: after WHEEL_STALL_ABORT_S -> abort the command with a stall error.
+WHEEL_STALL_BOOST_S = 0.3
+STALL_BOOST_DUTY = 0.9
+WHEEL_STALL_ABORT_S = 1.0
+
+#: A wheel within this many ticks of its target that stalls is treated
+#: as having arrived instead of raising a stall error.
+COMPLETION_TOLERANCE_TICKS = 2
+
+#: Wheels may legitimately differ by about MAX_LEAD_TICKS. A difference
+#: beyond DIVERGENCE_ABORT_TICKS that lasts DIVERGENCE_TIMEOUT_S means one
+#: wheel is turning without being driven (pushed, rolling, encoder noise)
+#: and the command is aborted.
+DIVERGENCE_ABORT_TICKS = 60
+DIVERGENCE_TIMEOUT_S = 0.5
+
+#: Backstop: abort if neither wheel's progress (the slower one) advances
+#: for this long, whatever the per-wheel checks above concluded.
+STALL_TIMEOUT_S = 3.0
+
+#: After each command the motors are stopped and the next command waits
+#: until no encoder tick has arrived for SETTLE_QUIET_S (wheels at rest),
+#: or SETTLE_MAX_S at most. Keeps coasting ticks out of the next command
+#: and avoids instant direction reversals.
+SETTLE_QUIET_S = 0.1
+SETTLE_MAX_S = 1.0
+
+#: How often (seconds) the control loop logs its state while running.
+CONTROL_LOG_INTERVAL_S = 0.5
+
 #: Encoder edge debounce, in milliseconds (RPi.GPIO's add_event_detect
-#: bouncetime). Ground contact (vibration, stick-slip under load) can cause
-#: a wheel under more friction to register spurious extra ticks at a very
-#: short debounce window, making it look like it's *ahead* of the other
-#: wheel and get its duty cut instead of boosted - if one wheel seems to
-#: gradually stall out while the other runs away, try raising this first.
+#: bouncetime). Keep at 0: rpi-lgpio implements it as "level must be
+#: stable for this long", and at normal speed an encoder edge arrives
+#: every ~1 ms, so even 1 ms would swallow real ticks and look like a
+#: stall. Filter encoder noise in hardware (pull-ups, RC filter) instead.
 ENCODER_BOUNCE_MS = 0
+
 
 def wheel_ticks_per_revolution() -> float:
     """Encoder ticks produced by one full revolution of the wheel."""

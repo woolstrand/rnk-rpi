@@ -52,15 +52,34 @@ HTTP client ──> Flask API (POST /rnk/schedule)
 * **`rotate`** — wheels run in opposite directions (pivot in place) until
   each wheel's encoder reports enough ticks for the angle (degrees).
   Positive = clockwise (viewed from above).
-* **`speed`** — optional PWM duty cycle, (0, 1], default 0.4.
+* **`speed`** — optional cruise speed as a fraction of the calibrated
+  `MAX_WHEEL_SPEED_TPS`, (0, 1], default 0.4.
 
-While a command runs, the two wheels' cumulative encoder ticks are kept in
-sync: a small divergence is compensated by nudging each wheel's duty up or
-down, and a divergence (or a total lack of encoder progress) that
-persists beyond `STALL_TIMEOUT_S` is treated as a stall or obstacle — the
-motors stop immediately, the queue is cleared, and the failure is
-reported by `GET /rnk/schedule` until cleared with `POST
-/rnk/errors/reset`.
+Motion is closed-loop on the wheel encoders (`app/motor/control.py`):
+
+* **Speed profile** — each command follows a trapezoidal profile
+  (accelerate, cruise, decelerate) instead of a step in power, which
+  reduces wheel slip and overshoot.
+* **Per-wheel PI control** — each wheel tracks the planned position with
+  a feedforward duty (from the planned speed) plus PI correction, so a
+  wheel under load gets *more* power rather than slowing down or stalling.
+* **Synchronization** — the plan never runs more than `MAX_LEAD_TICKS`
+  ahead of the slower wheel. If one wheel is held back, the other waits
+  for it instead of pivoting the platform around it.
+* **Stall handling** — a wheel that should be turning but produces no
+  ticks gets a kick (`START_KICK_DUTY`), then a boost
+  (`STALL_BOOST_DUTY`), and after `WHEEL_STALL_ABORT_S` the command is
+  aborted: motors stop, the queue is cleared, and the failure is reported
+  by `GET /rnk/schedule` until cleared with `POST /rnk/errors/reset`. A
+  sustained divergence between the wheels (one turning without being
+  driven) is reported the same way.
+* **Precise stop** — each wheel is switched off from the encoder callback
+  the moment it reaches its target tick, and the next command waits until
+  both wheels have come to rest.
+
+Note: the encoders measure wheel rotation, not ground motion — if *both*
+wheels slip, the platform can't tell. That needs an extra sensor (IMU /
+optical flow).
 
 All physical parameters (wheel diameter, wheel separation, encoder ticks
 per revolution, gear ratio, PWM duty, GPIO pins, limits) live in
@@ -72,8 +91,8 @@ per revolution, gear ratio, PWM duty, GPIO pins, limits) live in
 * Raspberry Pi (any model with GPIO; tested against Raspberry Pi OS)
 * L298N dual H-bridge motor driver module
 * 2× DC gear motors (one per driven wheel)
-* Motor power supply: **7–12 V** (e.g. 2× AA NiMH pack or a 7.4 V Li-ion
-  pack) — **do not** power the motors from the Pi's 5 V rail
+* Motor power supply: **7–12 V** (e.g. a 2S 7.4 V or 3S 11.1 V Li-ion
+  pack, matched to the motors' rated voltage) — **do not** power the motors from the Pi's 5 V rail
 * 3-wheeled chassis with a free-rolling caster wheel
 * An ONVIF-compatible PTZ IP camera on the same network, reachable from the
   Pi over HTTP (ONVIF control) and RTSP (video) — connected over Wi-Fi/PoE,
@@ -496,26 +515,41 @@ with **placeholder values**. Before trusting the robot, calibrate:
    motor/encoder datasheet. Distance and angle are computed directly
    from encoder ticks, so these two numbers (plus the wheel dimensions
    above) fully determine accuracy — there's no timing to calibrate.
-4. **`DEFAULT_SPEED`** — start at `0.4`. Raise for more speed, lower for
-   more control / less current draw. Can be overridden per request via
-   the optional `"speed"` field, (0, 1].
-5. **Verify**: command a 100 cm move, measure the actual distance, and
+4. **`MIN_DUTY`** — with the platform on the floor, find the lowest duty
+   at which a wheel that's already turning keeps turning. Feedforward
+   never goes below it while moving.
+5. **`MAX_WHEEL_SPEED_TPS`** — wheel encoder ticks per second at 100%
+   duty, on the floor. Every finished command logs a line like
+   `move 50.0 ran 2.31s: target=339 left=341 (+2) right=340 (+1); left:
+   mean duty 0.61, ...`. During the cruise phase the controller logs
+   `plan=... (N ticks/s) ... duty left=D right=D`. If the logged duty
+   at cruise is consistently far from the feedforward
+   `MIN_DUTY + (1 - MIN_DUTY) * N / MAX_WHEEL_SPEED_TPS`, adjust
+   `MAX_WHEEL_SPEED_TPS` until they roughly agree (higher duty than
+   predicted → lower `MAX_WHEEL_SPEED_TPS`). The PI loop covers the rest,
+   so this only needs to be roughly right.
+6. **`DEFAULT_SPEED`** — fraction of `MAX_WHEEL_SPEED_TPS` to cruise at;
+   start at `0.4`. Can be overridden per request via `"speed"`, (0, 1].
+   `ACCEL_TPS2` sets how gently commands start and stop: lower it if the
+   wheels slip at the start or the platform jerks.
+7. **Verify**: command a 100 cm move, measure the actual distance, and
    adjust `WHEEL_DIAMETER_CM` (or `GEAR_RATIO`, if the datasheet value is
    imprecise) until the error is within ~10%. Do the same for a 360°
-   rotation using `WHEEL_SEPARATION_CM`.
-6. **`TICK_BALANCE_THRESHOLD`** / **`TICK_BALANCE_GAIN`** /
-   **`MAX_SPEED_CORRECTION`** — govern how aggressively the two wheels'
-   duty cycles are rebalanced when their encoder counts start to diverge
-   (e.g. from motor mismatch or uneven load). Raise the gain or lower the
-   threshold if the platform still drifts; lower the gain if it
-   overcorrects/oscillates.
-7. **`STALL_DIVERGENCE_TICKS`** / **`STALL_TIMEOUT_S`** — how far the
-   wheels may diverge (or how long either may go without encoder
-   progress) before it's treated as a stall/obstacle and the command is
-   aborted with an error (see [`POST /rnk/errors/reset`](#post-rnkerrorsreset)).
-   Lower `STALL_TIMEOUT_S` for a more sensitive obstacle stop; raise it
-   (or `STALL_DIVERGENCE_TICKS`) if normal cornering/slippage trips false
-   positives.
+   rotation using `WHEEL_SEPARATION_CM` (the effective value for pivots is
+   often a bit larger than the measured one, due to tire scrub and caster
+   drag). The `(+N)` overshoot in the finish log should be a few ticks;
+   larger values mean the wheels coast a lot — lower `ACCEL_TPS2` or
+   `MIN_PROFILE_TPS`.
+8. **`POSITION_KP`** / **`POSITION_KI`** — PI gains. If a wheel's duty in
+   the logs oscillates or the motion is jerky, lower `POSITION_KP`; if a
+   loaded wheel keeps falling behind the plan, raise `POSITION_KI`.
+9. **Stall handling** — `KICK_AFTER_S` / `START_KICK_DUTY` (breaking
+   static friction), `WHEEL_STALL_BOOST_S` / `STALL_BOOST_DUTY`,
+   `WHEEL_STALL_ABORT_S` (how long a wheel may get no ticks before the
+   command is aborted), `DIVERGENCE_ABORT_TICKS` /
+   `DIVERGENCE_TIMEOUT_S`. If a stall error appears where the wheel
+   actually turns, check the encoder wiring/noise first; don't raise
+   `ENCODER_BOUNCE_MS` (see the comment in `constants.py`).
 
 After editing constants: `./scripts/rnk-rpi restart`.
 
@@ -530,6 +564,7 @@ After editing constants: `./scripts/rnk-rpi restart`.
 │   ├── scheduler.py         # queue + single worker thread + stop
 │   └── motor/
 │       ├── constants.py     # ← all hardware parameters (calibrate here)
+│       ├── control.py       # closed-loop controller (profile, PI, sync, stall)
 │       ├── driver.py        # L298N GPIO control (PWM on direction pins + encoders)
 │       └── kinematics.py    # cm/deg → encoder tick conversions
 ├── scripts/
@@ -563,13 +598,14 @@ The tests use a fake motor driver, so no GPIO hardware is needed.
   `journalctl -u rnk-rpi -f` that commands are being executed.
 * **Motors spin the wrong way** — swap the two motor leads on the L298N
   output, or swap `in1`/`in2` (and `in3`/`in4`) in `GPIO_PINS`.
-* **Command never completes / times out** — the encoder isn't wired or
-  isn't producing pulses; check the encoder signal wiring and
+* **Command fails with "wheel stalled" right away** — the encoder isn't
+  wired or isn't producing pulses; check the encoder signal wiring and
   `GPIO_PINS["..."]["encoder"]`, and confirm ticks accumulate with a
   logic probe or `journalctl -u rnk-rpi -f`.
-* **Robot drifts sideways on `move`** — the two motors are not matched.
-  Fine-tune by adding per-wheel speed factors in `app/motor/driver.py`
-  (e.g. scale the right wheel duty by 0.95) until it runs straight.
+* **Robot drifts sideways on `move`** — the controller keeps both wheels'
+  tick counts in step, so drift with matched counts means the wheels
+  differ physically (diameter, tire pressure/wear) or one is slipping.
+  Check the logged per-wheel ticks at the end of a move first.
 * **`RPi.GPIO` deprecation warnings** — RPi.GPIO is in maintenance mode
   but fully functional on current Raspberry Pi OS. If you prefer, the
   driver can be ported to `lgpio` (a drop-in replacement with the same

@@ -14,12 +14,22 @@ from app.scheduler import CommandScheduler
 
 
 class FakeMotorDriver:
-    """Records motion calls; never touches hardware."""
+    """Records calls and simulates wheels; never touches hardware.
+
+    Each ``get_ticks()`` call advances every wheel by
+    ``duty * TICKS_PER_CALL_AT_FULL_DUTY`` ticks (the last duty it was
+    driven at), and a wheel stops at the tick limit armed by
+    ``begin_motion()``, like the real driver's latch.
+    """
+
+    TICKS_PER_CALL_AT_FULL_DUTY = 2.0
 
     def __init__(self):
         self.calls = []
         self._lock = threading.Lock()
-        self._ticks = {"left": 0, "right": 0}
+        self._pos = {"left": 0.0, "right": 0.0}
+        self._duty = {"left": 0.0, "right": 0.0}
+        self._limit = None
 
     def _record(self, name, *args):
         with self._lock:
@@ -31,48 +41,68 @@ class FakeMotorDriver:
     def cleanup(self):
         self._record("cleanup")
 
-    def forward(self, speed=0.4):
-        self._record("forward", speed)
-
-    def backward(self, speed=0.4):
-        self._record("backward", speed)
-
-    def left(self, speed=0.4):
-        self._record("left", speed)
-
-    def right(self, speed=0.4):
-        self._record("right", speed)
-
     def stop(self):
+        with self._lock:
+            self._duty = {"left": 0.0, "right": 0.0}
         self._record("stop")
 
-    def drive(self, left_direction, left_speed, right_direction, right_speed):
-        self._record("drive", left_direction, left_speed, right_direction, right_speed)
+    def drive(self, left_direction, left_duty, right_direction, right_duty):
+        with self._lock:
+            self._duty = {"left": left_duty, "right": right_duty}
+        self._record("drive", left_direction, left_duty, right_direction, right_duty)
+
+    def begin_motion(self, left_direction, right_direction, target_ticks):
+        with self._lock:
+            self._pos = {"left": 0.0, "right": 0.0}
+            self._limit = target_ticks
+        self._record("begin_motion", left_direction, right_direction, target_ticks)
+
+    def end_motion(self):
+        with self._lock:
+            self._limit = None
 
     def reset_ticks(self):
         with self._lock:
-            self._ticks = {"left": 0, "right": 0}
+            self._pos = {"left": 0.0, "right": 0.0}
 
     def get_ticks(self):
-        # Simulate gradual progress so tests can interrupt a running
-        # command with stop() before it reaches its target tick count.
         with self._lock:
-            self._ticks["left"] += 1
-            self._ticks["right"] += 1
-            return dict(self._ticks)
+            for side in ("left", "right"):
+                if self._limit is not None and int(self._pos[side]) >= self._limit:
+                    continue
+                self._pos[side] += self._duty[side] * self.TICKS_PER_CALL_AT_FULL_DUTY
+            return {side: int(pos) for side, pos in self._pos.items()}
 
     def motion_calls(self):
-        """High-level direction calls (forward/backward/left/right), in order.
+        """``(left_direction, right_direction)`` of every started motion, in order.
 
-        Excludes setup/cleanup/stop and the low-level ``drive`` calls used
-        for closed-loop per-wheel correction.
+        (1, 1) forward, (-1, -1) backward, (1, -1) clockwise, (-1, 1)
+        counter-clockwise.
         """
         with self._lock:
-            return [
-                c
-                for c in self.calls
-                if c[0] not in ("setup", "cleanup", "stop", "drive")
-            ]
+            return [(args[0], args[1]) for name, args in self.calls if name == "begin_motion"]
+
+
+#: Motion-control timing shrunk so scheduler/API tests run in milliseconds.
+FAST_MOTION_TIMING = {
+    "CONTROL_INTERVAL_S": 0.001,
+    "SETTLE_QUIET_S": 0.003,
+    "SETTLE_MAX_S": 0.03,
+    "KICK_AFTER_S": 0.005,
+    "WHEEL_STALL_BOOST_S": 0.01,
+    "WHEEL_STALL_ABORT_S": 0.03,
+    "DIVERGENCE_TIMEOUT_S": 0.02,
+    "STALL_TIMEOUT_S": 0.2,
+    "CONTROL_LOG_INTERVAL_S": 10.0,
+}
+
+
+@pytest.fixture
+def fast_motion_timing(monkeypatch):
+    from app.motor import constants
+
+    for name, value in FAST_MOTION_TIMING.items():
+        monkeypatch.setattr(constants, name, value)
 
 
 class FakePTZController:
@@ -150,12 +180,8 @@ def fake_audio_player():
 
 
 @pytest.fixture
-def app(fake_driver, fake_ptz, fake_snapshot, fake_audio_player):
+def app(fast_motion_timing, fake_driver, fake_ptz, fake_snapshot, fake_audio_player):
     """Flask app wired to a fake driver/camera and a started scheduler."""
-    import app.motor.constants as constants
-
-    constants.STOP_CHECK_INTERVAL_S = 0.001
-
     application = create_app(
         driver=fake_driver,
         ptz_controller=fake_ptz,
