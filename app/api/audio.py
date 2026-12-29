@@ -2,7 +2,8 @@
 
 Endpoints (mounted at ``/rnk/audio``):
 
-  POST /rnk/audio/play  upload an audio file and play it immediately
+  POST /rnk/audio/play    upload an audio file and play it immediately
+  GET  /rnk/audio/output  which output playback goes to (Bluetooth or not)
 """
 
 import logging
@@ -10,7 +11,7 @@ import math
 
 from flask import Blueprint, current_app, jsonify, request
 
-from ..audio import constants
+from ..audio import constants, output
 from ..audio.player import PlaybackError
 
 log = logging.getLogger(__name__)
@@ -81,3 +82,12 @@ def play():
         return _error("audio playback failed", 502)
 
     return jsonify({"status": "playing", "bytes": len(data)}), 200
+
+
+@audio_bp.get("/output")
+def current_output():
+    """Describe the output playback goes to (PipeWire's default sink)."""
+    try:
+        return jsonify(output.default_output()), 200
+    except output.OutputQueryError as exc:
+        return _error(str(exc), 503)

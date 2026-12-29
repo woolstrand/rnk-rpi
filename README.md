@@ -25,6 +25,7 @@ The service exposes a small HTTP API:
 | GET    | `/rnk/camera/status`    | Current camera PTZ position + capabilities                     |
 | GET    | `/rnk/camera/snapshot`  | Capture a single JPEG frame from the camera's RTSP stream       |
 | POST   | `/rnk/audio/play`       | Upload an audio file and play it immediately on the default output |
+| GET    | `/rnk/audio/output`     | Which output playback goes to (Bluetooth speaker or built-in) |
 
 It also runs a plain TCP server (default port `5001`, not part of the HTTP
 API above) that continuously streams captured microphone audio to
@@ -447,6 +448,50 @@ Validation/errors:
 * `400` — no `audio` file field, or the uploaded file is empty
 * `413` — file exceeds `MAX_AUDIO_BYTES` (default 20 MB)
 * `502` — `ffmpeg`/`aplay` isn't installed on the Pi
+
+### `GET /rnk/audio/output`
+
+Reports PipeWire's default sink, i.e. where `/rnk/audio/play` will sound:
+
+```json
+{"name": "Mini BT speaker", "node": "bluez_output.30_21_A9_11_9C_E9.1",
+ "bluetooth": true, "profile": "a2dp-sink", "codec": "sbc",
+ "address": "30:21:A9:11:9C:E9"}
+```
+
+`bluetooth: false` means playback fell back to the built-in output. `503`
+when PipeWire/WirePlumber (`wpctl`) isn't available.
+
+### Bluetooth speaker
+
+Playback goes through PipeWire: `aplay` uses ALSA's default device, which
+`pipewire-alsa` turns into PipeWire's default sink. A connected Bluetooth
+speaker becomes that sink automatically; when it disconnects, audio falls
+back to the built-in output. `scripts/setup.sh` installs `pipewire-alsa`,
+enables lingering for the user (so PipeWire runs without a login, and the
+service can reach it: the player fills in `XDG_RUNTIME_DIR`), and installs
+`scripts/wireplumber-rnk.conf` (keeps the Bluetooth link awake so phrases
+aren't clipped; never switches to the low-quality headset profile).
+
+Pair a speaker once (put it in pairing mode first):
+
+```bash
+bluetoothctl --timeout 20 scan on
+bluetoothctl pair <MAC> && bluetoothctl trust <MAC> && bluetoothctl connect <MAC>
+```
+
+Trusted speakers reconnect by themselves when switched on. Notes from
+bring-up:
+
+* The adapter may start soft-blocked: `rfkill unblock bluetooth`.
+* Use a Bluetooth 4.x/5.x dongle. A "CSR 4.0" clone that really was
+  Bluetooth 2.0 stuttered heavily and logged `link tx timeout`; a
+  Bluetooth 5.1 (Barrot) dongle plays cleanly.
+* Keep the Pi's Wi-Fi on 5 GHz: 2.4 GHz Wi-Fi next to the dongle competes
+  with Bluetooth for airtime.
+* Use A2DP (output only). The headset profile (speaker microphone) carried
+  no audio on the old dongle and is 8-16 kHz mono anyway; the camera's
+  microphone is the platform's input.
 
 ## Audio capture (continuous mic stream)
 

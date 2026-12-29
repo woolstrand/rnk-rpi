@@ -119,3 +119,81 @@ def test_play_returns_503_when_unconfigured():
         assert resp.status_code == 503
     finally:
         app.extensions["scheduler"].shutdown()
+
+
+# --- output routing -------------------------------------------------------
+
+import subprocess
+
+from app.audio import output, player
+
+_BT_INSPECT = """id 83, type PipeWire:Interface:Node
+    api.bluez5.address = "30:21:A9:11:9C:E9"
+    api.bluez5.codec = "sbc"
+    api.bluez5.profile = "a2dp-sink"
+    device.api = "bluez5"
+  * media.class = "Audio/Sink"
+  * node.description = "Mini BT speaker"
+  * node.name = "bluez_output.30_21_A9_11_9C_E9.1"
+"""
+
+_BUILTIN_INSPECT = """id 56, type PipeWire:Interface:Node
+    device.api = "alsa"
+  * node.description = "Built-in Audio Stereo"
+  * node.name = "alsa_output.platform-bcm2835_audio.stereo-fallback"
+"""
+
+
+def test_describe_bluetooth_sink():
+    info = output.describe(output.parse_inspect(_BT_INSPECT))
+    assert info == {
+        "name": "Mini BT speaker",
+        "node": "bluez_output.30_21_A9_11_9C_E9.1",
+        "bluetooth": True,
+        "profile": "a2dp-sink",
+        "codec": "sbc",
+        "address": "30:21:A9:11:9C:E9",
+    }
+
+
+def test_describe_builtin_sink():
+    info = output.describe(output.parse_inspect(_BUILTIN_INSPECT))
+    assert info["bluetooth"] is False
+    assert info["name"] == "Built-in Audio Stereo"
+    assert "profile" not in info
+
+
+def test_output_endpoint_reports_default_sink(client, monkeypatch):
+    def fake_run(cmd, **kwargs):
+        assert cmd == ["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"]
+        return subprocess.CompletedProcess(cmd, 0, stdout=_BT_INSPECT, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    resp = client.get("/rnk/audio/output")
+    assert resp.status_code == 200
+    assert resp.get_json()["bluetooth"] is True
+
+
+def test_output_endpoint_503_when_wpctl_missing(client, monkeypatch):
+    def boom(*a, **k):
+        raise FileNotFoundError("wpctl")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    resp = client.get("/rnk/audio/output")
+    assert resp.status_code == 503
+    assert "wpctl" in resp.get_json()["error"]
+
+
+def test_player_env_fills_runtime_dir(monkeypatch, tmp_path):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(player.os, "getuid", lambda: 4242)
+    real_isdir = player.os.path.isdir
+    monkeypatch.setattr(
+        player.os.path, "isdir", lambda p: p == "/run/user/4242" or real_isdir(p)
+    )
+    assert player.player_env()["XDG_RUNTIME_DIR"] == "/run/user/4242"
+
+
+def test_player_env_keeps_existing_runtime_dir(monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/custom/run")
+    assert player.player_env()["XDG_RUNTIME_DIR"] == "/custom/run"

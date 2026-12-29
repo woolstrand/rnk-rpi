@@ -2,12 +2,15 @@
 
 ffmpeg decodes whatever format is given (wav, mp3, ogg, ...) to raw PCM,
 which is piped straight into aplay so playback uses the system's default
-ALSA output device. ffmpeg is already a project dependency (see
+ALSA output device. On a PipeWire system with ``pipewire-alsa`` installed
+that default device is PipeWire, so audio goes to PipeWire's default sink:
+a connected Bluetooth speaker, otherwise the built-in output. ffmpeg is already a project dependency (see
 ``app/camera/snapshot.py``); aplay ships in the ``alsa-utils`` package
 (installed via apt; see ``scripts/setup.sh``).
 """
 
 import logging
+import os
 import subprocess
 import threading
 import time
@@ -25,6 +28,22 @@ RETRY_BACKOFF_S = 0.5
 
 class PlaybackError(RuntimeError):
     """Raised when playback can't even be started (e.g. missing binaries)."""
+
+
+def player_env() -> dict[str, str]:
+    """Environment for aplay that lets it reach the user's PipeWire server.
+
+    PipeWire's socket lives in ``$XDG_RUNTIME_DIR`` (``/run/user/<uid>``).
+    A systemd system service doesn't get that variable, so the ALSA
+    "pipewire" device fails with "Host is down". Fill it in when the
+    directory exists (it does while the user is logged in or lingering).
+    """
+    env = dict(os.environ)
+    if not env.get("XDG_RUNTIME_DIR"):
+        runtime_dir = f"/run/user/{os.getuid()}"
+        if os.path.isdir(runtime_dir):
+            env["XDG_RUNTIME_DIR"] = runtime_dir
+    return env
 
 
 def play_file(data: bytes, volume: float = constants.DEFAULT_VOLUME) -> None:
@@ -82,6 +101,7 @@ def _spawn_pipeline(volume: float) -> tuple[subprocess.Popen, subprocess.Popen]:
             stdin=decode.stdout,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            env=player_env(),
         )
     except FileNotFoundError as exc:
         decode.kill()

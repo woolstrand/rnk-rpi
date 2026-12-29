@@ -8,6 +8,8 @@
 #      and creates .env from .env.example if missing (camera IP/credentials)
 #   3. Adds the current user to the "gpio" group (required for /dev/gpiomem)
 #   4. Installs the rnk-rpi systemd service (enabled + started)
+#   6. Routes audio playback through PipeWire (Bluetooth speaker support):
+#      pipewire-alsa, lingering user session, WirePlumber settings
 #
 # Usage:
 #   git clone <repo-url> rnk-rpi
@@ -119,6 +121,31 @@ echo "    installed /etc/sudoers.d/rnk-rpi (passwordless for ${USER_NAME})"
 # 5b. wrapper script for start/stop/restart/status/logs
 chmod +x scripts/rnk-rpi
 echo "    installed scripts/rnk-rpi wrapper"
+
+# ---------------------------------------------------------------------------
+# 6. Audio output through PipeWire (Bluetooth speaker)
+# ---------------------------------------------------------------------------
+# aplay plays on ALSA's default device; pipewire-alsa makes that device
+# PipeWire, whose default sink is the Bluetooth speaker when connected.
+# Lingering keeps the user's PipeWire running without a login session,
+# so the (system) service can reach it at boot.
+if command -v wpctl >/dev/null; then
+    if ! dpkg -s pipewire-alsa >/dev/null 2>&1; then
+        echo "==> Installing pipewire-alsa (route aplay through PipeWire)"
+        sudo apt-get update
+        sudo apt-get install -y pipewire-alsa
+    else
+        echo "==> pipewire-alsa already present"
+    fi
+    sudo loginctl enable-linger "${USER_NAME}"
+    WP_CONF_DIR="${HOME}/.config/wireplumber/wireplumber.conf.d"
+    mkdir -p "${WP_CONF_DIR}"
+    install -m 0644 scripts/wireplumber-rnk.conf "${WP_CONF_DIR}/rnk-rpi.conf"
+    systemctl --user restart wireplumber 2>/dev/null || true
+    echo "    PipeWire audio routing configured (pair a speaker: see README, 'Bluetooth speaker')"
+else
+    echo "==> PipeWire not found: audio plays on the plain ALSA default device"
+fi
 
 echo
 echo "==> Done. Service status:"
