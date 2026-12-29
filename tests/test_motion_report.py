@@ -186,3 +186,64 @@ def test_stopped_command_is_reported_as_stopped(sched):
     s.stop()
     assert wait_until(lambda: s.last_motion is not None and not s.is_busy)
     assert s.last_motion["outcome"] == "stopped"
+
+
+# --- rotation contact rules (field run 2026-12-29: turns flagged falsely) --
+
+from app.scheduler import Command, _Run, _overran
+
+
+class _StubController:
+    def __init__(self, target, stalls):
+        self.target = target
+        self._stalls = stalls
+
+    def wheel_stats(self):
+        return {
+            side: {"mid_motion_stalls": n, "kicks": n, "boosts": 0,
+                   "cutoff_tps": 0, "stalled_short": False}
+            for side, n in self._stalls.items()
+        }
+
+
+def _report_for(kind, value, elapsed, stalls):
+    sched = CommandScheduler(FakeMotorDriver(), coast=CoastCompensator(""))
+    try:
+        target = kinematics.rotate_ticks(value) if kind == "rotate" else kinematics.move_ticks(value)
+        cmd = Command(kind=kind, value=value, speed=1.0)
+        directions = {"left": 1, "right": -1} if kind == "rotate" else {"left": 1, "right": 1}
+        run = _Run(cmd=cmd, directions=directions, limits={"left": target, "right": target},
+                   controller=_StubController(target, stalls), outcome="completed")
+        return sched._report(run, {"left": target, "right": target}, elapsed)
+    finally:
+        sched.shutdown()
+
+
+def test_rotation_kicks_are_not_a_contact():
+    report = _report_for("rotate", 45, elapsed=0.7, stalls={"left": 3, "right": 2})
+    assert report["contact_suspected"] is False
+
+
+def test_move_kicks_are_still_a_contact():
+    report = _report_for("move", 50, elapsed=1.0, stalls={"left": 0, "right": 2})
+    assert report["contact_suspected"] is True
+
+
+@pytest.mark.parametrize(
+    "elapsed, planned, expected",
+    [
+        (2.4, 0.3, False),   # 8x but only 2.1 s over: sluggish turn, seen in the field
+        (2.7, 0.6, False),   # 4.5x
+        (1.5, 0.5, False),
+        (3.5, 0.6, True),    # 5.8x and 2.9 s over
+        (6.0, 1.2, False),   # exactly 5x is not over
+        (6.5, 1.2, True),
+    ],
+)
+def test_rotation_duration_rule(elapsed, planned, expected):
+    assert _overran(elapsed, planned, rotating=True) is expected
+
+
+def test_move_duration_rule_unchanged():
+    assert _overran(2.1, 1.0, rotating=False) is True
+    assert _overran(1.9, 1.0, rotating=False) is False

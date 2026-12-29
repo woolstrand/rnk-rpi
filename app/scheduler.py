@@ -464,13 +464,14 @@ class CommandScheduler:
         stats = controller.wheel_stats()
 
         reasons = []
+        rotating = cmd.kind == "rotate"
         blocked = [side for side in SIDES if stats[side]["mid_motion_stalls"]]
-        if blocked:
+        if blocked and (not rotating or constants.CONTACT_ROTATE_USE_STALLS):
             reasons.append(
                 f"{' and '.join(blocked)} wheel stopped mid-motion while driven "
                 f"and had to be kicked"
             )
-        if run.outcome == "completed" and elapsed > constants.CONTACT_DURATION_RATIO * planned:
+        if run.outcome == "completed" and _overran(elapsed, planned, rotating):
             reasons.append(f"took {elapsed:.1f}s instead of about {planned:.1f}s")
         if run.outcome == "error":
             reasons.append("motion aborted: wheel stalled or diverged")
@@ -496,3 +497,13 @@ class CommandScheduler:
             "wheels": stats,
             "finished_at": time.time(),
         }
+
+
+def _overran(elapsed: float, planned: float, rotating: bool) -> bool:
+    """Whether a completed command took suspiciously long (contact rule)."""
+    if rotating:
+        return (
+            elapsed > constants.CONTACT_ROTATE_DURATION_RATIO * planned
+            and elapsed - planned > constants.CONTACT_ROTATE_MIN_EXTRA_S
+        )
+    return elapsed > constants.CONTACT_DURATION_RATIO * planned

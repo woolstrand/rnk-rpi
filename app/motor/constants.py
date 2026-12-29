@@ -257,6 +257,17 @@ CONTACT_DUTY_MARGIN = 0.05
 #: (unloaded) duration is also reported as a suspected contact.
 CONTACT_DURATION_RATIO = 2.0
 
+#: Rotations are judged differently. Turning in place scrubs the wheels
+#: sideways, so on real floors they routinely need kicks and take 2-8x
+#: their (often tiny, 0.2-0.6 s) planned time; field run 2026-12-29 flagged
+#: 6 of 8 normal turns with the move rules. For rotations, mid-motion
+#: stalls are not a contact reason, and the duration rule needs both a
+#: larger ratio and a minimum absolute overrun. A turn truly blocked by an
+#: obstacle still shows up as a stall abort ("motion aborted").
+CONTACT_ROTATE_USE_STALLS = False
+CONTACT_ROTATE_DURATION_RATIO = 5.0
+CONTACT_ROTATE_MIN_EXTRA_S = 2.5
+
 #: Coast compensation: each wheel keeps turning a few ticks after its PWM
 #: is cut, differently per wheel and direction (the source of straight-move
 #: drift). The scheduler learns the typical coast per (command kind, wheel,

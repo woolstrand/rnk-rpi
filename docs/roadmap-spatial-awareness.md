@@ -10,7 +10,7 @@ ordered by value per effort within each phase.
 | Item | State |
 |---|---|
 | 1 motion report | done: `last_motion` in `GET /rnk/schedule`; agent passes `measured`/`drift`/`warning` to the LLM |
-| 2 contact detection | done (report only, no stop): mid-motion stall while driven above `MIN_DUTY`+0.05, or > 2x planned duration. Thresholds need field tuning |
+| 2 contact detection | done (report only, no stop): mid-motion stall while driven above `MIN_DUTY`+0.05, or > 2x planned duration. Rotations: stalls ignored, > 5x planned and > 2.5 s over (turns routinely need kicks on real floors). Thresholds need field tuning |
 | 3 coast compensation | done: per kind/wheel/direction EMA in `state/coast.json` |
 | 4 annotated snapshots | done: `rnk_agent/vision.py` (rotate scale, straight-ahead line, floor lines 25-200 cm, caption) |
 | 5 look macros / scan | done: `look_floor`, `look_ahead`, `scan` (5-view panorama) |
