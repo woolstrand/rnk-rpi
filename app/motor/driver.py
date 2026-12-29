@@ -81,11 +81,16 @@ class MotorDriver:
 
                 encoder_pin = pins["encoder"]
                 gpio.setup(encoder_pin, gpio.IN, pull_up_down=gpio.PUD_UP)
+                # rpi-lgpio rejects bouncetime <= 0; omitting it disables
+                # debounce, which is what ENCODER_BOUNCE_MS = 0 means.
+                debounce = {}
+                if constants.ENCODER_BOUNCE_MS > 0:
+                    debounce["bouncetime"] = constants.ENCODER_BOUNCE_MS
                 gpio.add_event_detect(
                     encoder_pin,
                     gpio.RISING,
                     callback=self._make_tick_callback(side),
-                    bouncetime=constants.ENCODER_BOUNCE_MS,
+                    **debounce,
                 )
         except Exception:
             # Leaving PWM channels running / edge detection registered on a

@@ -190,9 +190,11 @@ SETTLE_MAX_S = 1.0
 CONTROL_LOG_INTERVAL_S = 0.5
 
 #: Encoder edge debounce, in milliseconds (RPi.GPIO's add_event_detect
-#: bouncetime). Keep at 0: rpi-lgpio implements it as "level must be
-#: stable for this long", and at normal speed an encoder edge arrives
-#: every ~1 ms, so even 1 ms would swallow real ticks and look like a
+#: bouncetime); 0 = disabled (the argument is then omitted, since
+#: rpi-lgpio rejects bouncetime <= 0). Prefer 0: rpi-lgpio implements it
+#: via lgpio's gpio_set_debounce_micros ("level must be stable for this
+#: long"), so a 1 ms debounce drops real ticks once a wheel exceeds
+#: ~500 ticks/s (high/low phases shorter than 1 ms), which looks like a
 #: stall. Filter encoder noise in hardware (pull-ups, RC filter) instead.
 ENCODER_BOUNCE_MS = 0
 
