@@ -7,8 +7,8 @@ returns. That keeps it deterministic and testable with simulated time.
 How it works:
   * A virtual *planned position* (ticks) follows a trapezoidal speed
     profile toward the target: accelerate at ACCEL_TPS2, cruise at
-    ``speed * MAX_WHEEL_SPEED_TPS``, decelerate so it reaches the target at
-    (almost) zero speed.
+    ``speed * MAX_WHEEL_SPEED_TPS``, decelerate at the (gentler) DECEL_TPS2
+    so it reaches the target at creep speed (MIN_PROFILE_TPS).
   * Synchronization: the plan may never run more than MAX_LEAD_TICKS ahead
     of the slower wheel. When a wheel is held back, the plan pauses and the
     other wheel catches up with it and waits, instead of pivoting the
@@ -35,6 +35,14 @@ from . import constants
 SIDES = ("left", "right")
 
 
+def _feedforward(v_tps: float) -> float:
+    """Duty the motor model expects to hold ``v_tps`` (0 for standstill)."""
+    if v_tps <= 0:
+        return 0.0
+    frac = min(1.0, v_tps / constants.FF_FULL_DUTY_TPS)
+    return constants.MIN_DUTY + (1.0 - constants.MIN_DUTY) * frac
+
+
 class StepResult(NamedTuple):
     duties: Dict[str, float]
     done: bool = False
@@ -49,6 +57,8 @@ class _Wheel:
     wanting_since: Optional[float] = None
     done: bool = False
     duty: float = 0.0
+    speed_tps: float = 0.0
+    cutoff_tps: Optional[float] = None
     peak_duty: float = 0.0
     duty_sum: float = 0.0
     duty_samples: int = 0
@@ -81,11 +91,17 @@ class MotionController:
         for side in SIDES:
             w = self.wheels[side]
             t = ticks[side]
+            if dt > 0:
+                # Smoothed wheel speed; only used for logging the speed a
+                # wheel had when it was cut off (what determines coasting).
+                inst = (t - w.last_ticks) / dt
+                w.speed_tps += 0.5 * (inst - w.speed_tps)
             if t != w.last_ticks:
                 w.last_ticks = t
                 w.last_tick_time = now
             if not w.done and t >= self.target:
                 w.done = True
+                w.cutoff_tps = w.speed_tps
 
         if all(w.done for w in self.wheels.values()):
             return self._result(done=True)
@@ -132,10 +148,12 @@ class MotionController:
         if remaining <= 0:
             self.plan_vel = 0.0
             return
-        accel = constants.ACCEL_TPS2
-        v_stop = math.sqrt(2.0 * accel * remaining)
-        v = min(self.plan_vel + accel * dt, self.cruise_tps, v_stop)
-        v = max(v, min(constants.MIN_PROFILE_TPS, self.cruise_tps))
+        v_min = min(constants.MIN_PROFILE_TPS, self.cruise_tps)
+        # Fastest speed from which DECEL_TPS2 still gets down to creep
+        # speed by the target.
+        v_stop = math.sqrt(v_min * v_min + 2.0 * constants.DECEL_TPS2 * remaining)
+        v = min(self.plan_vel + constants.ACCEL_TPS2 * dt, self.cruise_tps, v_stop)
+        v = max(v, v_min)
         new_pos = min(self.plan_pos + v * dt, float(self.target))
 
         # Synchronization: never let the plan run away from the slower wheel.
@@ -155,11 +173,8 @@ class MotionController:
             v_ff = min(constants.MIN_PROFILE_TPS, self.cruise_tps)
         else:
             v_ff = self.plan_vel
-        if v_ff > 0:
-            frac = min(1.0, v_ff / constants.MAX_WHEEL_SPEED_TPS)
-            ff = constants.MIN_DUTY + (1.0 - constants.MIN_DUTY) * frac
-        else:
-            ff = 0.0
+        ff = _feedforward(v_ff)
+        v_min = min(constants.MIN_PROFILE_TPS, self.cruise_tps)
 
         ki = constants.POSITION_KI
         integral_cap = constants.INTEGRAL_LIMIT / ki if ki > 0 else 0.0
@@ -173,12 +188,27 @@ class MotionController:
                 continue
 
             err = self.plan_pos - t
+            # The integral only ever pushes a wheel toward the plan: once the
+            # wheel has passed the plan, accumulated "catch up" is dropped
+            # instead of slowly unwinding while it drives the wheel further.
+            if (err < 0 < w.integral) or (err > 0 > w.integral):
+                w.integral = 0.0
             duty = ff + constants.POSITION_KP * err + ki * w.integral
 
             # Anti-windup: don't integrate further into saturation.
             if not ((duty >= 1.0 and err > 0) or (duty <= 0.0 and err < 0)):
                 w.integral = max(-integral_cap, min(integral_cap, w.integral + err * dt))
             duty = max(0.0, min(1.0, duty))
+
+            # Arrival speed governor, per wheel and based on the wheel's own
+            # remaining distance: however far behind the plan a wheel is, it
+            # must still be able to slow down to creep speed at DECEL_TPS2
+            # by its target. Otherwise a lagging wheel sprints to catch up
+            # and coasts far past the target after being cut off.
+            v_cap = math.sqrt(v_min * v_min + 2.0 * constants.DECEL_TPS2 * max(0, self.target - t))
+            duty = min(duty, _feedforward(v_cap) + constants.GOVERNOR_DUTY_MARGIN)
+            if w.speed_tps > v_cap * constants.GOVERNOR_OVERSPEED:
+                duty = 0.0  # brake (L298N inputs both low)
 
             if err >= 1.0:  # behind plan: this wheel should be turning
                 if w.wanting_since is None:
@@ -233,5 +263,6 @@ class MotionController:
             w = self.wheels[side]
             mean = w.duty_sum / w.duty_samples if w.duty_samples else 0.0
             note = f" [{'; '.join(w.notes)}]" if w.notes else ""
-            parts.append(f"{side}: mean duty {mean:.2f}, peak {w.peak_duty:.2f}{note}")
+            cutoff = f", cut off at {w.cutoff_tps:.0f} ticks/s" if w.cutoff_tps is not None else ""
+            parts.append(f"{side}: mean duty {mean:.2f}, peak {w.peak_duty:.2f}{cutoff}{note}")
         return ", ".join(parts)

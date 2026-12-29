@@ -216,6 +216,14 @@ def test_queue_is_bounded(driver):
         sched.shutdown()
 
 
+def test_rotation_speed_is_capped_moves_are_not():
+    from app.scheduler import Command, effective_speed
+
+    assert effective_speed(Command("rotate", 90.0, speed=1.0)) == constants.ROTATE_MAX_SPEED
+    assert effective_speed(Command("rotate", 90.0, speed=0.3)) == 0.3
+    assert effective_speed(Command("move", 50.0, speed=1.0)) == 1.0
+
+
 def test_shutdown_stops_driver(driver, scheduler):
     scheduler.shutdown()
     names = [name for name, _ in driver.calls]

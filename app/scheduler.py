@@ -62,6 +62,14 @@ class Command:
         }
 
 
+def effective_speed(cmd: Command) -> float:
+    """Speed a command actually runs at: rotations are capped at
+    ROTATE_MAX_SPEED, for precision."""
+    if cmd.kind == "rotate":
+        return min(cmd.speed, constants.ROTATE_MAX_SPEED)
+    return cmd.speed
+
+
 class CommandScheduler:
     """Thread-safe FIFO executor for motion commands."""
 
@@ -277,12 +285,14 @@ class CommandScheduler:
             log.info("skipping %s %s: below one encoder tick", cmd.kind, cmd.value)
             return None
 
+        speed = effective_speed(cmd)
         # Arm per-wheel limits and zero the counters while still stopped.
         self._driver.begin_motion(left_dir, right_dir, target_ticks)
-        controller = MotionController(target_ticks, cmd.speed, time.monotonic())
+        controller = MotionController(target_ticks, speed, time.monotonic())
+        capped = f" (requested {cmd.speed:.2f}, capped)" if speed < cmd.speed else ""
         log.info(
-            "executing %s %s at speed %.2f (cruise %.0f ticks/s) for %d encoder ticks",
-            cmd.kind, cmd.value, cmd.speed, controller.cruise_tps, target_ticks,
+            "executing %s %s at speed %.2f%s (cruise %.0f ticks/s) for %d encoder ticks",
+            cmd.kind, cmd.value, speed, capped, controller.cruise_tps, target_ticks,
         )
 
         last_log_time = 0.0

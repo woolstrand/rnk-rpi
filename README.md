@@ -524,20 +524,23 @@ with **placeholder values**. Before trusting the robot, calibrate:
 4. **`MIN_DUTY`** — with the platform on the floor, find the lowest duty
    at which a wheel that's already turning keeps turning. Feedforward
    never goes below it while moving.
-5. **`MAX_WHEEL_SPEED_TPS`** — wheel encoder ticks per second at 100%
-   duty, on the floor. Every finished command logs a line like
-   `move 50.0 ran 2.31s: target=339 left=341 (+2) right=340 (+1); left:
-   mean duty 0.61, ...`. During the cruise phase the controller logs
-   `plan=... (N ticks/s) ... duty left=D right=D`. If the logged duty
-   at cruise is consistently far from the feedforward
-   `MIN_DUTY + (1 - MIN_DUTY) * N / MAX_WHEEL_SPEED_TPS`, adjust
-   `MAX_WHEEL_SPEED_TPS` until they roughly agree (higher duty than
-   predicted → lower `MAX_WHEEL_SPEED_TPS`). The PI loop covers the rest,
-   so this only needs to be roughly right.
-6. **`DEFAULT_SPEED`** — fraction of `MAX_WHEEL_SPEED_TPS` to cruise at;
-   start at `0.4`. Can be overridden per request via `"speed"`, (0, 1].
-   `ACCEL_TPS2` sets how gently commands start and stop: lower it if the
-   wheels slip at the start or the platform jerks.
+5. **`FF_FULL_DUTY_TPS`** — the feedforward's motor model: wheel encoder
+   ticks per second at 100% duty, on the floor. During the cruise phase
+   the controller logs `plan=... (N ticks/s) left=… right=… duty left=D
+   right=D`. When the wheels are close to the plan, compare D with the
+   feedforward `MIN_DUTY + (1 - MIN_DUTY) * N / FF_FULL_DUTY_TPS`: if the
+   real duty is lower (wheels run ahead of the plan, then overshoot at the
+   end), raise `FF_FULL_DUTY_TPS`; if it's higher, lower it. The PI loop
+   covers the rest, so this only needs to be roughly right.
+6. **`MAX_WHEEL_SPEED_TPS`** / **`DEFAULT_SPEED`** — the speed scale
+   ("speed" 1.0 = `MAX_WHEEL_SPEED_TPS` ticks/s) and the default fraction
+   of it, `0.4`; override per request via `"speed"`, (0, 1]. Rotations
+   are capped at `ROTATE_MAX_SPEED` for precision.
+   `ACCEL_TPS2` sets how gently commands start (lower it if the wheels
+   slip at the start). `DECEL_TPS2` sets how gently they stop, and must
+   stay below what the platform can brake to: if the finish log shows a
+   large `(+N)` overshoot with a high "cut off at … ticks/s", the wheels
+   were still fast at the target - lower `DECEL_TPS2`.
 7. **Verify**: command a 100 cm move, measure the actual distance, and
    adjust `WHEEL_DIAMETER_CM` (or `GEAR_RATIO`, if the datasheet value is
    imprecise) until the error is within ~10%. Do the same for a 360°

@@ -124,22 +124,42 @@ MAX_QUEUE_SIZE = 100
 #: request takes effect.
 CONTROL_INTERVAL_S = 0.02
 
-#: CALIBRATE: wheel encoder ticks per second at 100% duty, platform on the
-#: floor. "speed" 1.0 plans for this speed; the feedforward duty assumes a
-#: linear duty->speed map between MIN_DUTY (0 ticks/s) and 1.0 (this).
+#: Speed scale: the cruise speed (wheel encoder ticks/s) that "speed" 1.0
+#: plans for. A choice, not a motor property - see FF_FULL_DUTY_TPS.
 MAX_WHEEL_SPEED_TPS = 600.0
+
+#: Rotations cruise at no more than this fraction of MAX_WHEEL_SPEED_TPS,
+#: whatever "speed" was requested: the platform's turning momentum makes
+#: fast rotations overshoot, and precision matters more than speed there.
+ROTATE_MAX_SPEED = 0.6
+
+#: CALIBRATE: feedforward motor model - duty -> wheel speed is assumed
+#: linear from MIN_DUTY (0 ticks/s) to 100% duty (FF_FULL_DUTY_TPS), with
+#: the platform on the floor. Too optimistic a model (FF_FULL_DUTY_TPS too
+#: low) makes wheels run ahead of the plan and overshoot. Initial values
+#: from measurements: 40% duty ~ 330 ticks/s with the wheels in the air,
+#: ~35% held ~320 ticks/s on the floor.
+FF_FULL_DUTY_TPS = 1100.0
 
 #: CALIBRATE: lowest duty at which a wheel that's already turning keeps
 #: turning on the floor. Feedforward never commands less than this while
 #: the plan is moving, so the motors don't sit in their dead band.
-MIN_DUTY = 0.25
+MIN_DUTY = 0.2
 
-#: Profile acceleration / deceleration, in ticks per second squared.
-#: Lower = gentler starts/stops and less wheel slip.
+#: Profile acceleration, in ticks per second squared. Lower = gentler
+#: starts and less wheel slip.
 ACCEL_TPS2 = 800.0
 
-#: Slowest planned speed (ticks/s) while the plan is still short of the
-#: target, so the final approach doesn't crawl indefinitely.
+#: Profile deceleration, in ticks per second squared. Must not exceed what
+#: the platform can actually brake to (its momentum keeps the wheels
+#: turning even at 0% duty): if the wheels run ahead of the plan while
+#: slowing down, they reach the target fast and coast far past it.
+#: Measured coasting suggested ~350 for the weaker wheel during rotations.
+DECEL_TPS2 = 300.0
+
+#: Creep speed (ticks/s): deceleration ends at this speed right at the
+#: target, so wheels are cut off slowly and coast only a few ticks; also
+#: the slowest planned speed, so the final approach doesn't crawl forever.
 MIN_PROFILE_TPS = 60.0
 
 #: How far (ticks) the plan may run ahead of the slower wheel.
@@ -151,7 +171,14 @@ POSITION_KP = 0.01
 POSITION_KI = 0.02
 
 #: Bound on the integral term's contribution to duty (anti-windup).
-INTEGRAL_LIMIT = 0.4
+INTEGRAL_LIMIT = 0.25
+
+#: Arrival speed governor: near its target each wheel's speed is capped at
+#: what DECEL_TPS2 can still bring down to creep speed by the target. Duty
+#: is limited to the feedforward for that cap plus GOVERNOR_DUTY_MARGIN, and
+#: a wheel faster than GOVERNOR_OVERSPEED x cap is braked (0% duty).
+GOVERNOR_DUTY_MARGIN = 0.05
+GOVERNOR_OVERSPEED = 1.15
 
 #: A wheel that should be moving but hasn't produced a tick for
 #: KICK_AFTER_S is treated as standing still and gets at least

@@ -16,7 +16,7 @@ DT = 0.02
 def linear_speed(duty):
     if duty <= constants.MIN_DUTY:
         return 0.0
-    return (duty - constants.MIN_DUTY) / (1.0 - constants.MIN_DUTY) * constants.MAX_WHEEL_SPEED_TPS
+    return (duty - constants.MIN_DUTY) / (1.0 - constants.MIN_DUTY) * constants.FF_FULL_DUTY_TPS
 
 
 def make_plant(strength=None, breakaway_duty=None, blocked_at=None, free_running=None):
@@ -88,6 +88,27 @@ def test_nominal_move_reaches_target_on_time():
     assert run["max_diff"] <= 2
 
 
+def test_wheels_arrive_at_creep_speed():
+    """Gentle stop: wheels must reach the target slowly, so the coasting
+    after the cut-off stays small however fast the cruise was."""
+    run = simulate(800, make_plant(), speed=1.0)
+    assert run["result"].done and run["result"].error is None
+    for side in SIDES:
+        cutoff = run["controller"].wheels[side].cutoff_tps
+        assert cutoff is not None
+        assert cutoff < 2 * constants.MIN_PROFILE_TPS
+
+
+def test_lagging_wheels_do_not_sprint_into_the_target():
+    """Regression: wheels that fall behind the plan (more load than the
+    feedforward model expects, e.g. caster scrub while pivoting) must not be
+    driven to catch up at the end and hit the target fast."""
+    run = simulate(186, make_plant(strength={"left": 0.55, "right": 0.6}), speed=0.6)
+    assert run["result"].done and run["result"].error is None
+    for side in SIDES:
+        assert run["controller"].wheels[side].cutoff_tps < 2 * constants.MIN_PROFILE_TPS
+
+
 def test_short_command_completes():
     run = simulate(5, make_plant())
     assert run["result"].done and run["result"].error is None
@@ -124,7 +145,8 @@ def test_blocked_wheel_stops_the_platform_instead_of_pivoting():
 def test_wheel_blocked_mid_way_aborts_quickly():
     run = simulate(1000, make_plant(blocked_at={"right": 200}))
     assert "right wheel stalled" in run["result"].error
-    assert run["ticks"]["left"] <= 200 + constants.MAX_LEAD_TICKS + 5
+    # One control period of travel at cruise speed beyond the sync window.
+    assert run["ticks"]["left"] <= 200 + constants.MAX_LEAD_TICKS + 10
 
 
 def test_stall_within_tolerance_of_target_counts_as_arrived():
