@@ -12,9 +12,12 @@ The service exposes a small HTTP API:
 | Method | Path                    | Description                                                  |
 |--------|-------------------------|---------------------------------------------------------------|
 | POST   | `/rnk/schedule`         | Enqueue a command: `{"move": <cm>}` or `{"rotate": <deg>}`, optional `"speed"` |
-| GET    | `/rnk/schedule`         | Inspect the queue (running + pending commands) and any error   |
+| GET    | `/rnk/schedule`         | Queue, active error, last motion report and odometry pose     |
 | POST   | `/rnk/stop`             | Halt the motors immediately and clear the queue                |
 | POST   | `/rnk/errors/reset`     | Clear a recorded stall/obstacle error                          |
+| POST   | `/rnk/pose/reset`       | Make the current position the odometry origin                  |
+| GET    | `/rnk/coast`            | Learned per-wheel coast compensation                           |
+| POST   | `/rnk/coast/reset`      | Forget the learned coast compensation                          |
 | POST   | `/rnk/camera/ptz/absolute` | Move the camera to an absolute pan/tilt/zoom position       |
 | POST   | `/rnk/camera/ptz/relative` | Move the camera by a pan/tilt/zoom delta                    |
 | POST   | `/rnk/camera/ptz/stop`  | Stop any in-progress camera movement                           |
@@ -74,8 +77,25 @@ Motion is closed-loop on the wheel encoders (`app/motor/control.py`):
   sustained divergence between the wheels (one turning without being
   driven) is reported the same way.
 * **Precise stop** — each wheel is switched off from the encoder callback
-  the moment it reaches its target tick, and the next command waits until
+  the moment it reaches its cut-off tick, and the next command waits until
   both wheels have come to rest.
+* **Coast compensation** (`app/motor/coast.py`) — wheels keep turning a
+  few ticks after cut-off, unequally (forward the left wheel coasts more,
+  backward the right one), which made straight moves drift. The coast is
+  measured after every completed command and learned per command kind,
+  wheel and direction (moving average, kept in `state/coast.json`); the
+  next command cuts each wheel that much earlier. `GET /rnk/coast` shows
+  the values; `POST /rnk/coast/reset` after drivetrain changes.
+* **Motion report** — after each command `GET /rnk/schedule` reports what
+  the wheels actually did (`last_motion`): travel per wheel, heading
+  change, duration against the planned duration, and whether a **contact
+  is suspected** (a wheel stopped mid-motion although driven well above
+  `MIN_DUTY`, or the command took over `CONTACT_DURATION_RATIO` times its
+  plan). Contact is reported, not acted on: a kick or the PI controller
+  often pushes a light obstacle away, which used to go unnoticed.
+* **Odometry pose** — wheel travel is integrated into `pose`
+  (`x_cm` right, `y_cm` forward of the origin, `heading_deg` clockwise),
+  reset with `POST /rnk/pose/reset`.
 
 Note: the encoders measure wheel rotation, not ground motion — if *both*
 wheels slip, the platform can't tell. That needs an extra sensor (IMU /
@@ -207,6 +227,7 @@ Response `202`:
 ```json
 {
   "status": "queued",
+  "id": 12,
   "command": {"kind": "move", "value": 70.0, "speed": 0.4},
   "position": 1,
   "queue_size": 1
@@ -239,12 +260,29 @@ curl http://<pi-ip>:5000/rnk/schedule
     {"kind": "move", "value": 70.0, "speed": 0.4, "added_at": 1756680000.123, "state": "running"},
     {"kind": "rotate", "value": 35.0, "speed": 0.4, "added_at": 1756680001.456, "state": "queued"}
   ],
-  "error": null
+  "error": null,
+  "last_motion": {
+    "id": 11, "kind": "move", "value": 50.0, "speed": 0.4,
+    "outcome": "completed", "error": null,
+    "target_ticks": 339, "limits": {"left": 325, "right": 334},
+    "ticks": {"left": 340, "right": 338},
+    "left_cm": 50.1, "right_cm": 49.8, "distance_cm": 50.0,
+    "heading_change_deg": 0.5,
+    "duration_s": 2.2, "planned_duration_s": 1.9,
+    "contact_suspected": false, "contact_reasons": [],
+    "wheels": {"left": {"kicks": 1, "boosts": 0, "mid_motion_stalls": 0, "cutoff_tps": 64, "stalled_short": false}, "right": {"...": "..."}},
+    "finished_at": 1756680003.9
+  },
+  "pose": {"x_cm": 0.4, "y_cm": 50.0, "heading_deg": 0.5}
 }
 ```
 
 `error` is `null` when healthy, or `{"message": ..., "at": <unix ts>}` when
-a stall/obstacle was detected (see below).
+a stall/obstacle was detected (see below). `last_motion` is the report of
+the last command that ran (`outcome`: `completed`, `stopped`, `error` or
+`failed`; match it to a command by the `id` returned when it was queued);
+`null` before the first command. `pose` is the dead-reckoned position since
+start or the last `POST /rnk/pose/reset`.
 
 ### `POST /rnk/stop`
 

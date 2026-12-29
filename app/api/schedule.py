@@ -6,6 +6,9 @@ Endpoints (mounted at ``/rnk``):
   GET  /rnk/schedule      inspect the queue
   POST /rnk/stop          halt the motors and clear the queue
   POST /rnk/errors/reset  clear a recorded stall/obstacle error
+  POST /rnk/pose/reset    zero the dead-reckoned pose
+  GET  /rnk/coast         learned per-wheel coast compensation
+  POST /rnk/coast/reset   forget it
 """
 
 import math
@@ -86,7 +89,7 @@ def schedule():
 
     scheduler = _scheduler()
     try:
-        position = scheduler.enqueue(kind, value, speed)
+        command_id, position = scheduler.submit(kind, value, speed)
     except ValueError as exc:
         return _error(str(exc), 400)
     except RuntimeError as exc:
@@ -98,6 +101,7 @@ def schedule():
         jsonify(
             {
                 "status": "queued",
+                "id": command_id,
                 "command": {"kind": kind, "value": value, "speed": speed},
                 "position": position,
                 "queue_size": scheduler.queue_size,
@@ -109,7 +113,10 @@ def schedule():
 
 @rnk_bp.get("/schedule")
 def get_schedule():
-    """Return the current queue: the running command (if any) and pending ones."""
+    """Return the current queue (the running command, if any, and pending
+    ones), the active error, the report of the last finished command
+    (``last_motion``: actual wheel travel, heading change, duration vs
+    plan, suspected contact) and the dead-reckoned ``pose``."""
     scheduler = _scheduler()
     return jsonify(
         {
@@ -117,6 +124,8 @@ def get_schedule():
             "queue_size": scheduler.queue_size,
             "queue": scheduler.pending(),
             "error": scheduler.error,
+            "last_motion": scheduler.last_motion,
+            "pose": scheduler.pose,
         }
     )
 
@@ -134,4 +143,24 @@ def reset_errors():
     """Clear a recorded stall/obstacle error, re-enabling new commands."""
     scheduler = _scheduler()
     scheduler.reset_errors()
+    return jsonify({"status": "ok"})
+
+
+@rnk_bp.post("/pose/reset")
+def reset_pose():
+    """Make the current position and heading the origin of ``pose``."""
+    _scheduler().reset_pose()
+    return jsonify({"status": "ok", "pose": _scheduler().pose})
+
+
+@rnk_bp.get("/coast")
+def get_coast():
+    """Learned coast (ticks after cut-off) per command kind, wheel and direction."""
+    return jsonify({"enabled": constants.COAST_COMPENSATION, "coast_ticks": _scheduler().coast.snapshot()})
+
+
+@rnk_bp.post("/coast/reset")
+def reset_coast():
+    """Forget the learned coast compensation (e.g. after a drivetrain change)."""
+    _scheduler().coast.reset()
     return jsonify({"status": "ok"})

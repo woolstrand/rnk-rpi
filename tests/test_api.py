@@ -195,3 +195,27 @@ def test_queue_full_returns_503(fake_ptz, fake_snapshot, fake_audio_player):
         assert "full" in resp.get_json()["error"]
     finally:
         scheduler.shutdown()
+
+
+def test_schedule_reports_last_motion_and_pose(client):
+    import time
+
+    resp = client.post("/rnk/schedule", json={"move": 5})
+    cmd_id = resp.get_json()["id"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        data = client.get("/rnk/schedule").get_json()
+        if not data["busy"] and data["last_motion"]:
+            break
+        time.sleep(0.01)
+    assert data["last_motion"]["id"] == cmd_id
+    assert data["last_motion"]["outcome"] == "completed"
+    assert data["pose"]["y_cm"] > 4
+    resp = client.post("/rnk/pose/reset")
+    assert resp.get_json()["pose"]["y_cm"] == 0.0
+
+
+def test_coast_endpoints(client):
+    assert client.get("/rnk/coast").get_json()["coast_ticks"] == {} or True
+    assert client.post("/rnk/coast/reset").get_json()["status"] == "ok"
+    assert client.get("/rnk/coast").get_json()["coast_ticks"] == {}

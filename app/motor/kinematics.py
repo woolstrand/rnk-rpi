@@ -48,3 +48,33 @@ def rotate_ticks(angle_deg: float) -> int:
     circumference = math.pi * constants.WHEEL_SEPARATION_CM
     arc_cm = (abs(angle_deg) / 360.0) * circumference
     return round(arc_cm * constants.wheel_ticks_per_cm())
+
+
+def wheel_travel_cm(ticks: int, direction: int) -> float:
+    """Signed distance a wheel travelled: ``ticks`` in ``direction`` (+1/-1)."""
+    return direction * ticks / constants.wheel_ticks_per_cm()
+
+
+def heading_change_deg(left_cm: float, right_cm: float) -> float:
+    """Platform heading change (degrees, positive = clockwise seen from
+    above) from the signed travel of the two wheels."""
+    return math.degrees((left_cm - right_cm) / constants.WHEEL_SEPARATION_CM)
+
+
+def advance_pose(pose: dict, left_cm: float, right_cm: float) -> dict:
+    """Dead-reckoning update of ``{"x_cm", "y_cm", "heading_deg"}``.
+
+    Frame: the pose at the last reset; y = its forward direction, x = to
+    its right, heading = clockwise from its forward direction. One
+    command is treated as one arc (midpoint heading), which is exact for
+    straight moves and pivots.
+    """
+    d_theta = math.radians(heading_change_deg(left_cm, right_cm))
+    dist = (left_cm + right_cm) / 2.0
+    mid = math.radians(pose["heading_deg"]) + d_theta / 2.0
+    heading = (pose["heading_deg"] + math.degrees(d_theta) + 180.0) % 360.0 - 180.0
+    return {
+        "x_cm": pose["x_cm"] + dist * math.sin(mid),
+        "y_cm": pose["y_cm"] + dist * math.cos(mid),
+        "heading_deg": heading,
+    }

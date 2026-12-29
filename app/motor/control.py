@@ -24,6 +24,13 @@ How it works:
     WHEEL_STALL_ABORT_S.
   * Sanity checks: sustained divergence beyond DIVERGENCE_ABORT_TICKS (a
     wheel turning without being driven) and a global no-progress backstop.
+  * Per-wheel cut-off: each wheel may stop at its own limit (target minus
+    its learned coast, see app/motor/coast.py); the plan still runs to the
+    nominal target.
+  * Contact detection: a wheel that stops mid-motion although it is being
+    driven well above MIN_DUTY is counted as a mid-motion stall;
+    together with the duration against the planned duration this lets the
+    scheduler report a suspected contact even when the kick pushed through.
 """
 
 import math
@@ -63,13 +70,32 @@ class _Wheel:
     duty_sum: float = 0.0
     duty_samples: int = 0
     notes: list = field(default_factory=list)
+    kicks: int = 0
+    boosts: int = 0
+    mid_motion_stalls: int = 0
+    min_duty_since_tick: Optional[float] = None
+    in_kick: bool = False
+    in_contact: bool = False
+    in_boost: bool = False
+    stalled_short: bool = False
 
 
 class MotionController:
     """Per-command closed-loop controller. Create one per command."""
 
-    def __init__(self, target_ticks: int, speed: float, now: float):
+    def __init__(
+        self,
+        target_ticks: int,
+        speed: float,
+        now: float,
+        limits: Optional[Dict[str, int]] = None,
+    ):
         self.target = int(target_ticks)
+        # Tick count at which each wheel is cut off (<= target).
+        self.limits = {
+            side: max(1, min(self.target, int((limits or {}).get(side, self.target))))
+            for side in SIDES
+        }
         self.cruise_tps = max(
             constants.MIN_PROFILE_TPS, speed * constants.MAX_WHEEL_SPEED_TPS
         )
@@ -99,14 +125,19 @@ class MotionController:
             if t != w.last_ticks:
                 w.last_ticks = t
                 w.last_tick_time = now
-            if not w.done and t >= self.target:
+                w.in_kick = w.in_boost = w.in_contact = False
+                w.min_duty_since_tick = None
+            if not w.done and t >= self.limits[side]:
                 w.done = True
                 w.cutoff_tps = w.speed_tps
 
         if all(w.done for w in self.wheels.values()):
             return self._result(done=True)
 
-        slowest = min(ticks.values())
+        # Progress and synchronization follow the slower of the wheels still
+        # running: a wheel cut off early at its coast-compensated limit
+        # must not hold the plan back or look like a stall.
+        slowest = min(ticks[side] for side in SIDES if not self.wheels[side].done)
         left, right = ticks["left"], ticks["right"]
 
         # --- global no-progress backstop ---
@@ -205,26 +236,54 @@ class MotionController:
             # must still be able to slow down to creep speed at DECEL_TPS2
             # by its target. Otherwise a lagging wheel sprints to catch up
             # and coasts far past the target after being cut off.
-            v_cap = math.sqrt(v_min * v_min + 2.0 * constants.DECEL_TPS2 * max(0, self.target - t))
+            limit = self.limits[side]
+            v_cap = math.sqrt(v_min * v_min + 2.0 * constants.DECEL_TPS2 * max(0, limit - t))
             duty = min(duty, _feedforward(v_cap) + constants.GOVERNOR_DUTY_MARGIN)
             if w.speed_tps > v_cap * constants.GOVERNOR_OVERSPEED:
                 duty = 0.0  # brake (L298N inputs both low)
+            # Lowest regular (non-kick) duty since this wheel's last tick:
+            # tells "stopped although driven" from "stopped because the
+            # controller let it" (waiting for the other wheel, final creep).
+            if w.min_duty_since_tick is None or duty < w.min_duty_since_tick:
+                w.min_duty_since_tick = duty
+
+            # Contact: the wheel stopped although it was driven, ever since
+            # its last tick, well above the duty that keeps a turning wheel
+            # turning. A start, a resume after waiting for the other wheel
+            # (duty was ~0) and the slow final approach don't qualify. Counted
+            # even when the extra push (PI, kick, boost) then gets it going.
+            if (
+                not w.in_contact
+                and now - w.last_tick_time >= constants.CONTACT_STILL_S
+                and w.min_duty_since_tick >= constants.MIN_DUTY + constants.CONTACT_DUTY_MARGIN
+                and t >= constants.CONTACT_MIN_TICKS
+                and limit - t > constants.CONTACT_MIN_REMAINING_TICKS
+            ):
+                w.in_contact = True
+                w.mid_motion_stalls += 1
 
             if err >= 1.0:  # behind plan: this wheel should be turning
                 if w.wanting_since is None:
                     w.wanting_since = now
                 still_for = now - max(w.last_tick_time, w.wanting_since)
                 if still_for >= constants.WHEEL_STALL_ABORT_S:
-                    if self.target - t <= constants.COMPLETION_TOLERANCE_TICKS:
+                    if limit - t <= constants.COMPLETION_TOLERANCE_TICKS:
                         w.done = True
-                        w.notes.append(f"stalled {self.target - t} tick(s) short; accepted")
+                        w.stalled_short = True
+                        w.notes.append(f"stalled {limit - t} tick(s) short; accepted")
                         w.duty = 0.0
                         continue
                     stalled.append(side)
                 elif still_for >= constants.WHEEL_STALL_BOOST_S:
                     duty = max(duty, constants.STALL_BOOST_DUTY)
+                    if not w.in_boost:
+                        w.in_boost = True
+                        w.boosts += 1
                 elif still_for >= constants.KICK_AFTER_S:
                     duty = max(duty, constants.START_KICK_DUTY)
+                    if not w.in_kick:
+                        w.in_kick = True
+                        w.kicks += 1
             else:
                 w.wanting_since = None
 
@@ -256,6 +315,19 @@ class MotionController:
 
     # ------------------------------------------------------------------
 
+    def wheel_stats(self) -> Dict[str, dict]:
+        """Per-wheel counters for the motion report."""
+        return {
+            side: {
+                "kicks": w.kicks,
+                "boosts": w.boosts,
+                "mid_motion_stalls": w.mid_motion_stalls,
+                "cutoff_tps": None if w.cutoff_tps is None else round(w.cutoff_tps),
+                "stalled_short": w.stalled_short,
+            }
+            for side, w in self.wheels.items()
+        }
+
     def summary(self) -> str:
         """One-line per-wheel duty statistics, for calibration logs."""
         parts = []
@@ -266,3 +338,20 @@ class MotionController:
             cutoff = f", cut off at {w.cutoff_tps:.0f} ticks/s" if w.cutoff_tps is not None else ""
             parts.append(f"{side}: mean duty {mean:.2f}, peak {w.peak_duty:.2f}{cutoff}{note}")
         return ", ".join(parts)
+
+
+def planned_duration_s(target_ticks: int, speed: float) -> float:
+    """How long the speed profile alone takes to reach ``target_ticks``:
+    the duration of an unloaded, perfectly tracking move. Used to flag
+    commands that took far longer (something was in the way)."""
+    cruise = max(constants.MIN_PROFILE_TPS, speed * constants.MAX_WHEEL_SPEED_TPS)
+    v_min = min(constants.MIN_PROFILE_TPS, cruise)
+    dt = 0.01
+    pos = vel = t = 0.0
+    while pos < target_ticks and t < 600.0:
+        remaining = target_ticks - pos
+        v_stop = math.sqrt(v_min * v_min + 2.0 * constants.DECEL_TPS2 * remaining)
+        vel = max(v_min, min(vel + constants.ACCEL_TPS2 * dt, cruise, v_stop))
+        pos += vel * dt
+        t += dt
+    return t

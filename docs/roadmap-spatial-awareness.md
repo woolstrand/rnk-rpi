@@ -5,6 +5,18 @@ field session (`rnk-agent/field_notes/2026-12-29-exploration/`). Every
 item is tied to a problem that was observed or measured; items are
 ordered by value per effort within each phase.
 
+## Status
+
+| Item | State |
+|---|---|
+| 1 motion report | done: `last_motion` in `GET /rnk/schedule`; agent passes `measured`/`drift`/`warning` to the LLM |
+| 2 contact detection | done (report only, no stop): mid-motion stall while driven above `MIN_DUTY`+0.05, or > 2x planned duration. Thresholds need field tuning |
+| 3 coast compensation | done: per kind/wheel/direction EMA in `state/coast.json` |
+| 4 annotated snapshots | done: `rnk_agent/vision.py` (rotate scale, straight-ahead line, floor lines 25-200 cm, caption) |
+| 5 look macros / scan | done: `look_floor`, `look_ahead`, `scan` (5-view panorama) |
+| 6 odometry pose | done: `pose` in `GET /rnk/schedule`, shown in the prompt; agent resets it at start |
+| 7 calibration script | partial: `rnk-agent/tools/fit_camera_model.py` fits the floor model from measured rows; FOV/pan/tilt scale and axis offset still measured by hand |
+
 ## Where we stand
 
 | Problem | Evidence | Today's mitigation |

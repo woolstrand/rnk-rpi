@@ -204,7 +204,11 @@ class MotorDriver:
     # ------------------------------------------------------------------
 
     def begin_motion(
-        self, left_direction: int, right_direction: int, target_ticks: int
+        self,
+        left_direction: int,
+        right_direction: int,
+        target_ticks: int,
+        limits: Optional[dict] = None,
     ) -> None:
         """Prepare a new motion: zero tick counters and arm per-wheel limits.
 
@@ -213,11 +217,13 @@ class MotorDriver:
         wheel accumulates ``target_ticks`` it is switched off from the
         encoder callback and stays off until the next ``begin_motion``.
         The directions are informational (single-channel encoders can't
-        observe direction).
+        observe direction). ``limits`` optionally gives each wheel its own
+        cut-off (coast compensation), overriding ``target_ticks``.
         """
+        limits = limits or {}
         with self._ticks_lock:
             self._ticks = {"left": 0, "right": 0}
-            self._limits = {"left": target_ticks, "right": target_ticks}
+            self._limits = {side: limits.get(side, target_ticks) for side in SIDES}
             self._halted = {"left": False, "right": False}
 
     def end_motion(self) -> None:

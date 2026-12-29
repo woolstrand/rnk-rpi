@@ -237,3 +237,36 @@ def wheel_ticks_per_revolution() -> float:
 def wheel_ticks_per_cm() -> float:
     """Encoder ticks produced per centimeter of wheel travel."""
     return wheel_ticks_per_revolution() / (math.pi * WHEEL_DIAMETER_CM)
+
+
+# ----------------------------------------------------------------------
+# Motion reports, contact detection, coast compensation
+# ----------------------------------------------------------------------
+
+#: Contact detection. A wheel that produces no tick for CONTACT_STILL_S
+#: although it was driven at no less than MIN_DUTY + CONTACT_DUTY_MARGIN
+#: all that time is a "mid-motion stall": something is blocking it. Only counted after the wheel has turned
+#: CONTACT_MIN_TICKS and while more than CONTACT_MIN_REMAINING_TICKS are
+#: left, so normal starts and the slow final approach don't count.
+CONTACT_STILL_S = 0.08
+CONTACT_MIN_TICKS = 10
+CONTACT_MIN_REMAINING_TICKS = 20
+CONTACT_DUTY_MARGIN = 0.05
+
+#: A completed command that took more than this multiple of its planned
+#: (unloaded) duration is also reported as a suspected contact.
+CONTACT_DURATION_RATIO = 2.0
+
+#: Coast compensation: each wheel keeps turning a few ticks after its PWM
+#: is cut, differently per wheel and direction (the source of straight-move
+#: drift). The scheduler learns the typical coast per (command kind, wheel,
+#: direction) as an exponential moving average and cuts that wheel this
+#: many ticks early. COAST_EMA_ALPHA = weight of the newest measurement;
+#: compensation is capped at COAST_MAX_TICKS and at half the target.
+COAST_COMPENSATION = True
+COAST_EMA_ALPHA = 0.3
+COAST_MAX_TICKS = 40
+
+#: Where learned coast values are kept across restarts ("" = memory only).
+#: Relative paths are relative to the repository root.
+COAST_STATE_FILE = "state/coast.json"

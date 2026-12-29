@@ -19,18 +19,27 @@ Safety:
     synchronization, per-wheel stall kick/boost). When it reports a stall
     or a divergence, the motors are stopped, the queue is cleared, and the
     failure is recorded until :meth:`reset_errors` is called.
+
+Reporting: after every command the scheduler keeps a *motion report*
+(:attr:`last_motion`) - what the wheels actually did, the resulting heading
+change, duration against plan, and whether a contact is suspected - and
+advances a dead-reckoning *pose* from the wheel travel. Each wheel's coast
+after cut-off is learned (:mod:`app.motor.coast`) and compensated on the
+next command.
 """
 
 import logging
 import queue
+import itertools
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Dict, Optional
 
 from .motor import constants
 from .motor import kinematics
-from .motor.control import MotionController
+from .motor.coast import CoastCompensator
+from .motor.control import SIDES, MotionController, planned_duration_s
 
 log = logging.getLogger(__name__)
 
@@ -52,14 +61,28 @@ class Command:
     speed: float = constants.DEFAULT_SPEED
     added_at: float = field(default_factory=time.time)
     generation: int = field(default=0, repr=False)
+    id: int = 0
 
     def to_dict(self) -> dict:
         return {
+            "id": self.id,
             "kind": self.kind,
             "value": self.value,
             "speed": self.speed,
             "added_at": self.added_at,
         }
+
+
+@dataclass
+class _Run:
+    """Execution state of one command, for its motion report."""
+
+    cmd: Command
+    directions: Dict[str, int]
+    limits: Dict[str, int]
+    controller: MotionController
+    outcome: str = "running"  # completed | stopped | error | failed
+    error: Optional[str] = None
 
 
 def effective_speed(cmd: Command) -> float:
@@ -73,8 +96,17 @@ def effective_speed(cmd: Command) -> float:
 class CommandScheduler:
     """Thread-safe FIFO executor for motion commands."""
 
-    def __init__(self, driver, max_queue_size: int = constants.MAX_QUEUE_SIZE):
+    def __init__(
+        self,
+        driver,
+        max_queue_size: int = constants.MAX_QUEUE_SIZE,
+        coast: Optional[CoastCompensator] = None,
+    ):
         self._driver = driver
+        self._coast = coast if coast is not None else CoastCompensator()
+        self._ids = itertools.count(1)
+        self._last_motion: Optional[dict] = None
+        self._pose = {"x_cm": 0.0, "y_cm": 0.0, "heading_deg": 0.0}
         self._max_queue_size = max_queue_size
         self._queue: "queue.Queue[Command]" = queue.Queue(maxsize=max_queue_size)
         # Ends the worker thread itself (set only by shutdown()).
@@ -107,10 +139,18 @@ class CommandScheduler:
     def enqueue(
         self, kind: str, value: float, speed: float = constants.DEFAULT_SPEED
     ) -> int:
+        """Add a command to the queue; returns its 1-based queue position.
+        See :meth:`submit`."""
+        return self.submit(kind, value, speed)[1]
+
+    def submit(
+        self, kind: str, value: float, speed: float = constants.DEFAULT_SPEED
+    ) -> tuple:
         """Add a command to the queue.
 
         Returns:
-            The 1-based position of the command in the queue.
+            ``(id, position)``: the command's id (matches ``last_motion["id"]``
+            once it has run) and its 1-based position in the queue.
 
         Raises:
             ValueError: if ``kind`` is not "move"/"rotate", the value is
@@ -141,15 +181,15 @@ class CommandScheduler:
                     "a motion error is active; call the errors-reset endpoint "
                     "before queuing new commands"
                 )
-            self._queue.put_nowait(
-                Command(
-                    kind=kind,
-                    value=float(value),
-                    speed=float(speed),
-                    generation=self._generation,
-                )
+            cmd = Command(
+                kind=kind,
+                value=float(value),
+                speed=float(speed),
+                generation=self._generation,
+                id=next(self._ids),
             )
-            return self._queue.qsize()
+            self._queue.put_nowait(cmd)
+            return cmd.id, self._queue.qsize()
 
     def stop(self) -> int:
         """Halt the current command and clear the pending queue.
@@ -174,6 +214,26 @@ class CommandScheduler:
         with self._lock:
             self._error = None
         log.info("motion errors reset")
+
+    @property
+    def last_motion(self) -> Optional[dict]:
+        """Report of the last command that ran (see :meth:`_report`)."""
+        with self._lock:
+            return dict(self._last_motion) if self._last_motion else None
+
+    @property
+    def pose(self) -> dict:
+        """Dead-reckoned pose since start / the last :meth:`reset_pose`."""
+        with self._lock:
+            return {k: round(v, 1) for k, v in self._pose.items()}
+
+    def reset_pose(self) -> None:
+        with self._lock:
+            self._pose = {"x_cm": 0.0, "y_cm": 0.0, "heading_deg": 0.0}
+
+    @property
+    def coast(self) -> CoastCompensator:
+        return self._coast
 
     def pending(self) -> list:
         """Snapshot of the running command (if any) plus the queue, oldest first.
@@ -259,20 +319,24 @@ class CommandScheduler:
                 if not runnable:
                     log.info("dropping %r: superseded by a stop or a motion error", cmd)
                     continue
-                controller = None
+                run = None
                 try:
-                    controller = self._execute(cmd)
-                except Exception:
+                    run = self._prepare(cmd)
+                    if run is not None:
+                        self._execute(run)
+                except Exception as exc:
                     log.exception("command %r failed", cmd)
+                    if run is not None:
+                        run.outcome, run.error = "failed", f"internal error: {exc}"
                 finally:
                     self._driver.stop()
                     if not self._shutdown_event.is_set():
-                        self._settle(cmd, controller)
+                        self._settle(run)
                     self._current = None
             finally:
                 self._queue.task_done()
 
-    def _execute(self, cmd: Command) -> Optional[MotionController]:
+    def _prepare(self, cmd: Command) -> Optional[_Run]:
         if cmd.kind == "move":
             target_ticks = kinematics.move_ticks(cmd.value)
             left_dir = right_dir = 1 if cmd.value >= 0 else -1
@@ -285,30 +349,42 @@ class CommandScheduler:
             log.info("skipping %s %s: below one encoder tick", cmd.kind, cmd.value)
             return None
 
+        directions = {"left": left_dir, "right": right_dir}
+        limits = self._coast.limits(cmd.kind, target_ticks, directions)
         speed = effective_speed(cmd)
         # Arm per-wheel limits and zero the counters while still stopped.
-        self._driver.begin_motion(left_dir, right_dir, target_ticks)
-        controller = MotionController(target_ticks, speed, time.monotonic())
+        self._driver.begin_motion(left_dir, right_dir, target_ticks, limits=limits)
+        controller = MotionController(target_ticks, speed, time.monotonic(), limits=limits)
         capped = f" (requested {cmd.speed:.2f}, capped)" if speed < cmd.speed else ""
         log.info(
-            "executing %s %s at speed %.2f%s (cruise %.0f ticks/s) for %d encoder ticks",
+            "executing %s %s at speed %.2f%s (cruise %.0f ticks/s) for %d encoder ticks "
+            "(cut-off left %d, right %d)",
             cmd.kind, cmd.value, speed, capped, controller.cruise_tps, target_ticks,
+            limits["left"], limits["right"],
         )
+        return _Run(cmd=cmd, directions=directions, limits=limits, controller=controller)
+
+    def _execute(self, run: _Run) -> None:
+        cmd, controller, target_ticks = run.cmd, run.controller, run.controller.target
+        left_dir, right_dir = run.directions["left"], run.directions["right"]
 
         last_log_time = 0.0
         while True:
             if self._interrupted(cmd):
                 log.info("stop requested during %s", cmd.kind)
-                return controller
+                run.outcome = "stopped"
+                return
 
             now = time.monotonic()
             ticks = self._driver.get_ticks()
             result = controller.step(now, ticks)
             if result.error is not None:
+                run.outcome, run.error = "error", result.error
                 self._abort_with_error(f"{cmd.kind} {cmd.value} aborted: {result.error}")
-                return controller
+                return
             if result.done:
-                return controller
+                run.outcome = "completed"
+                return
 
             self._driver.drive(
                 left_dir, result.duties["left"], right_dir, result.duties["right"]
@@ -326,11 +402,10 @@ class CommandScheduler:
 
             time.sleep(constants.CONTROL_INTERVAL_S)
 
-    def _settle(self, cmd: Command, controller: Optional[MotionController]) -> None:
-        """Wait (motors off) until the wheels stop producing ticks, then log
-        how the command ended - final ticks vs target is the overshoot."""
+    def _settle(self, run: Optional[_Run]) -> None:
+        """Wait (motors off) until the wheels stop producing ticks, then
+        record the motion report, update the pose and learn the coast."""
         started = time.monotonic()
-        elapsed = started - controller.started_at if controller is not None else 0.0
         last = self._driver.get_ticks()
         quiet_since = started
         while not self._shutdown_event.is_set():
@@ -349,11 +424,75 @@ class CommandScheduler:
                 break
         self._driver.end_motion()
 
-        if controller is not None:
-            log.info(
-                "%s %s ran %.2fs: target=%d left=%d (%+d) right=%d (%+d); %s",
-                cmd.kind, cmd.value, elapsed, controller.target,
-                last["left"], last["left"] - controller.target,
-                last["right"], last["right"] - controller.target,
-                controller.summary(),
+        if run is None:
+            return
+        elapsed = started - run.controller.started_at
+        report = self._report(run, last, elapsed)
+        with self._lock:
+            self._last_motion = report
+            self._pose = kinematics.advance_pose(
+                self._pose, report["left_cm"], report["right_cm"]
             )
+        if run.outcome == "completed":
+            stats = run.controller.wheel_stats()
+            self._coast.update(
+                run.cmd.kind, run.directions, run.limits, last,
+                exclude=[side for side in SIDES if stats[side]["stalled_short"]],
+            )
+
+        controller, cmd = run.controller, run.cmd
+        log.info(
+            "%s %s %s in %.2fs (plan %.2fs): target=%d left=%d (%+d) right=%d (%+d), "
+            "heading %+.1f deg%s; %s",
+            cmd.kind, cmd.value, run.outcome, elapsed, report["planned_duration_s"],
+            controller.target,
+            last["left"], last["left"] - controller.target,
+            last["right"], last["right"] - controller.target,
+            report["heading_change_deg"],
+            "; CONTACT SUSPECTED: " + "; ".join(report["contact_reasons"])
+            if report["contact_suspected"] else "",
+            controller.summary(),
+        )
+
+    def _report(self, run: _Run, ticks: Dict[str, int], elapsed: float) -> dict:
+        """What the wheels actually did during ``run``."""
+        cmd, controller = run.cmd, run.controller
+        left_cm = kinematics.wheel_travel_cm(ticks["left"], run.directions["left"])
+        right_cm = kinematics.wheel_travel_cm(ticks["right"], run.directions["right"])
+        heading = kinematics.heading_change_deg(left_cm, right_cm)
+        planned = planned_duration_s(controller.target, effective_speed(cmd))
+        stats = controller.wheel_stats()
+
+        reasons = []
+        blocked = [side for side in SIDES if stats[side]["mid_motion_stalls"]]
+        if blocked:
+            reasons.append(
+                f"{' and '.join(blocked)} wheel stopped mid-motion while driven "
+                f"and had to be kicked"
+            )
+        if run.outcome == "completed" and elapsed > constants.CONTACT_DURATION_RATIO * planned:
+            reasons.append(f"took {elapsed:.1f}s instead of about {planned:.1f}s")
+        if run.outcome == "error":
+            reasons.append("motion aborted: wheel stalled or diverged")
+
+        return {
+            "id": cmd.id,
+            "kind": cmd.kind,
+            "value": cmd.value,
+            "speed": effective_speed(cmd),
+            "outcome": run.outcome,
+            "error": run.error,
+            "target_ticks": controller.target,
+            "limits": dict(run.limits),
+            "ticks": dict(ticks),
+            "left_cm": round(left_cm, 1),
+            "right_cm": round(right_cm, 1),
+            "distance_cm": round((left_cm + right_cm) / 2.0, 1),
+            "heading_change_deg": round(heading, 1),
+            "duration_s": round(elapsed, 2),
+            "planned_duration_s": round(planned, 2),
+            "contact_suspected": bool(reasons),
+            "contact_reasons": reasons,
+            "wheels": stats,
+            "finished_at": time.time(),
+        }

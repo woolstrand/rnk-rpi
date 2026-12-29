@@ -30,6 +30,7 @@ class FakeMotorDriver:
         self._pos = {"left": 0.0, "right": 0.0}
         self._duty = {"left": 0.0, "right": 0.0}
         self._limit = None
+        self.limits = None
 
     def _record(self, name, *args):
         with self._lock:
@@ -51,15 +52,18 @@ class FakeMotorDriver:
             self._duty = {"left": left_duty, "right": right_duty}
         self._record("drive", left_direction, left_duty, right_direction, right_duty)
 
-    def begin_motion(self, left_direction, right_direction, target_ticks):
+    def begin_motion(self, left_direction, right_direction, target_ticks, limits=None):
         with self._lock:
             self._pos = {"left": 0.0, "right": 0.0}
             self._limit = target_ticks
+            self.limits = limits
+            self.armed_limits = limits
         self._record("begin_motion", left_direction, right_direction, target_ticks)
 
     def end_motion(self):
         with self._lock:
             self._limit = None
+            self.limits = None
 
     def reset_ticks(self):
         with self._lock:
@@ -68,7 +72,10 @@ class FakeMotorDriver:
     def get_ticks(self):
         with self._lock:
             for side in ("left", "right"):
-                if self._limit is not None and int(self._pos[side]) >= self._limit:
+                limit = self._limit
+                if limit is not None and getattr(self, "limits", None):
+                    limit = self.limits.get(side, limit)
+                if limit is not None and int(self._pos[side]) >= limit:
                     continue
                 self._pos[side] += self._duty[side] * self.TICKS_PER_CALL_AT_FULL_DUTY
             return {side: int(pos) for side, pos in self._pos.items()}
@@ -94,6 +101,7 @@ FAST_MOTION_TIMING = {
     "DIVERGENCE_TIMEOUT_S": 0.02,
     "STALL_TIMEOUT_S": 0.2,
     "CONTROL_LOG_INTERVAL_S": 10.0,
+    "COAST_STATE_FILE": "",
 }
 
 
