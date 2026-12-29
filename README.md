@@ -92,7 +92,9 @@ Motion is closed-loop on the wheel encoders (`app/motor/control.py`):
   change, duration against the planned duration, and whether a **contact
   is suspected** (a wheel stopped mid-motion although driven well above
   `MIN_DUTY`, or the command took over `CONTACT_DURATION_RATIO` times its
-  plan). Contact is reported, not acted on: a kick or the PI controller
+  plan). Rotations need kicks routinely on real floors, so for them stalls
+  don't count and the time rule is looser (`CONTACT_ROTATE_*`: over 5x the
+  plan and at least 2.5 s over). Contact is reported, not acted on: a kick or the PI controller
   often pushes a light obstacle away, which used to go unnoticed.
 * **Odometry pose** — wheel travel is integrated into `pose`
   (`x_cm` right, `y_cm` forward of the origin, `heading_deg` clockwise),
