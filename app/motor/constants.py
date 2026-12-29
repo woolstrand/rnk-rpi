@@ -51,10 +51,8 @@ DEFAULT_SPEED = 0.4
 #
 # L298N module pinout (typical "L298N dual H-bridge" board):
 #
-#   IN1  -> left wheel forward (PWM speed + direction)
-#   IN2  -> left wheel backward (PWM speed + direction)
-#   IN3  -> right wheel forward (PWM speed + direction)
-#   IN4  -> right wheel backward (PWM speed + direction)
+#   IN1/IN2  -> one motor channel, IN3/IN4 -> the other (PWM speed +
+#   direction); which channel drives which wheel is set in GPIO_PINS
 #
 # Each motor now has an encoder (one trigger per motor is enough since the
 # commanded direction is already known):
@@ -70,15 +68,20 @@ DEFAULT_SPEED = 0.4
 # module GROUND must be connected to the Raspberry Pi GROUND.
 # See the wiring table in the README before connecting anything.
 
+# NOTE: on this platform the L298N's OUT1/OUT2 (driven by GPIO 17/27) go
+# to the RIGHT motor and OUT3/OUT4 (GPIO 22/23) to the LEFT motor - verified
+# by driving each channel alone and counting encoder ticks. The "in1".."in4"
+# keys below are the driver's per-side role names, not L298N pin labels.
+
 GPIO_PINS = {
     "left": {
-        "in1": 17,      # forward (PWM)
-        "in2": 27,      # backward (PWM)
+        "in1": 22,      # forward (PWM) - L298N IN3
+        "in2": 23,      # backward (PWM) - L298N IN4
         "encoder": 5,   # encoder signal
     },
     "right": {
-        "in3": 22,      # forward (PWM)
-        "in4": 23,      # backward (PWM)
+        "in3": 17,      # forward (PWM) - L298N IN1
+        "in4": 27,      # backward (PWM) - L298N IN2
         "encoder": 6,   # encoder signal
     },
 }

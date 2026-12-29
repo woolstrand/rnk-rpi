@@ -102,10 +102,10 @@ per revolution, gear ratio, PWM duty, GPIO pins, limits) live in
 
 | L298N pin | Raspberry Pi (BCM GPIO) | Purpose                    |
 |-----------|-------------------------|----------------------------|
-| IN1       | 17                      | left wheel forward (PWM)   |
-| IN2       | 27                      | left wheel backward (PWM)  |
-| IN3       | 22                      | right wheel forward (PWM)  |
-| IN4       | 23                      | right wheel backward (PWM) |
+| IN1       | 17                      | right wheel direction A (PWM) |
+| IN2       | 27                      | right wheel direction B (PWM) |
+| IN3       | 22                      | left wheel direction A (PWM)  |
+| IN4       | 23                      | left wheel direction B (PWM)  |
 | GND       | any GND pin             | **must** be connected      |
 | + (motor supply) | 7–12 V battery   | **not** the Pi's 5 V       |
 
@@ -114,7 +114,13 @@ per revolution, gear ratio, PWM duty, GPIO pins, limits) live in
 | left encoder   | 5                       | left wheel tick count   |
 | right encoder  | 6                       | right wheel tick count  |
 
-Motor outputs: `OUT1/OUT2` → left motor, `OUT3/OUT4` → right motor.
+Motor outputs: `OUT1/OUT2` → **right** motor, `OUT3/OUT4` → **left** motor
+(as wired on this platform). The channel ↔ wheel mapping lives in
+`GPIO_PINS`; each wheel's motor channel and its encoder must be on the same
+side there. If they're crossed, the controller's corrections go to the
+wrong motor: one wheel runs away while the other stops, and commands abort
+with a "diverged" error. To check: drive each channel alone and see which
+encoder pin counts.
 
 `ENA`/`ENB` are **not** wired to the Pi: speed is controlled by driving
 PWM directly on whichever direction pin (`IN1`/`IN2`/`IN3`/`IN4`) is
