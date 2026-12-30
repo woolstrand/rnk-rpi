@@ -197,3 +197,8 @@ def test_player_env_fills_runtime_dir(monkeypatch, tmp_path):
 def test_player_env_keeps_existing_runtime_dir(monkeypatch):
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/custom/run")
     assert player.player_env()["XDG_RUNTIME_DIR"] == "/custom/run"
+
+
+def test_audio_filter_puts_silence_before_the_sound():
+    assert player.audio_filter(1.5, lead_in_s=0.8) == "adelay=800:all=1,volume=1.5"
+    assert player.audio_filter(1.0, lead_in_s=0) == "volume=1.0"

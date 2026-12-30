@@ -70,6 +70,16 @@ def play_file(data: bytes, volume: float = constants.DEFAULT_VOLUME) -> None:
     ).start()
 
 
+def audio_filter(volume: float, lead_in_s: float = None) -> str:
+    """ffmpeg filter: lead-in silence (see LEAD_IN_SILENCE_S), then gain."""
+    lead_in_s = constants.LEAD_IN_SILENCE_S if lead_in_s is None else lead_in_s
+    filters = []
+    if lead_in_s > 0:
+        filters.append(f"adelay={round(lead_in_s * 1000)}:all=1")
+    filters.append(f"volume={volume}")
+    return ",".join(filters)
+
+
 def _spawn_pipeline(volume: float) -> tuple[subprocess.Popen, subprocess.Popen]:
     """Start the ffmpeg decode -> aplay pipeline. Neither process is fed yet."""
     try:
@@ -77,7 +87,7 @@ def _spawn_pipeline(volume: float) -> tuple[subprocess.Popen, subprocess.Popen]:
             [
                 "ffmpeg", "-loglevel", "error",
                 "-i", "pipe:0",
-                "-filter:a", f"volume={volume}",
+                "-filter:a", audio_filter(volume),
                 "-f", "s16le",
                 "-ar", str(constants.SAMPLE_RATE),
                 "-ac", str(constants.CHANNELS),

@@ -4,6 +4,12 @@
 SAMPLE_RATE = 44100
 CHANNELS = 2
 
+#: Silence played before every sound. A Bluetooth speaker's audio link
+#: (A2DP) is opened only when playback starts and takes a few hundred ms to
+#: carry sound, so without this the first syllable is lost ("click-ль
+#: обнаружена" for "Цель обнаружена", 2026-12-30). Costs this much latency.
+LEAD_IN_SILENCE_S = 0.8
+
 #: Maximum accepted size for an uploaded audio file, in bytes.
 MAX_AUDIO_BYTES = 20 * 1024 * 1024  # 20 MB
 
