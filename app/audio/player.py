@@ -70,14 +70,25 @@ def play_file(data: bytes, volume: float = constants.DEFAULT_VOLUME) -> None:
     ).start()
 
 
-def audio_filter(volume: float, lead_in_s: float = None) -> str:
-    """ffmpeg filter: lead-in silence (see LEAD_IN_SILENCE_S), then gain."""
-    lead_in_s = constants.LEAD_IN_SILENCE_S if lead_in_s is None else lead_in_s
-    filters = []
-    if lead_in_s > 0:
-        filters.append(f"adelay={round(lead_in_s * 1000)}:all=1")
-    filters.append(f"volume={volume}")
-    return ",".join(filters)
+def audio_filter(volume: float, lead_in_s: float = None, noise: float = None) -> str:
+    """ffmpeg filter graph (input ``[0:a]``, output ``[out]``): a lead-in of
+    very quiet pink noise (see LEAD_IN_*), then the sound with its gain.
+
+    The noise, not silence, matters: small Bluetooth speakers mute their
+    amplifier on digital silence and fade it in on real signal, which ate
+    the first sound of each phrase even after a silent lead-in.
+    """
+    lead_in_s = constants.LEAD_IN_S if lead_in_s is None else lead_in_s
+    noise = constants.LEAD_IN_NOISE_AMPLITUDE if noise is None else noise
+    fmt = (f"aformat=sample_fmts=fltp:sample_rates={constants.SAMPLE_RATE}"
+           f":channel_layouts={'stereo' if constants.CHANNELS == 2 else 'mono'}")
+    sound = f"[0:a]aresample={constants.SAMPLE_RATE},{fmt},volume={volume}"
+    if lead_in_s <= 0:
+        return f"{sound}[out]"
+    lead_in = (f"anoisesrc=d={lead_in_s}:c=pink:r={constants.SAMPLE_RATE}:a={noise},{fmt}"
+               if noise > 0 else
+               f"anullsrc=r={constants.SAMPLE_RATE},atrim=duration={lead_in_s},{fmt}")
+    return f"{lead_in}[lead];{sound}[snd];[lead][snd]concat=n=2:v=0:a=1[out]"
 
 
 def _spawn_pipeline(volume: float) -> tuple[subprocess.Popen, subprocess.Popen]:
@@ -87,7 +98,8 @@ def _spawn_pipeline(volume: float) -> tuple[subprocess.Popen, subprocess.Popen]:
             [
                 "ffmpeg", "-loglevel", "error",
                 "-i", "pipe:0",
-                "-filter:a", audio_filter(volume),
+                "-filter_complex", audio_filter(volume),
+                "-map", "[out]",
                 "-f", "s16le",
                 "-ar", str(constants.SAMPLE_RATE),
                 "-ac", str(constants.CHANNELS),

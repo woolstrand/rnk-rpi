@@ -199,6 +199,13 @@ def test_player_env_keeps_existing_runtime_dir(monkeypatch):
     assert player.player_env()["XDG_RUNTIME_DIR"] == "/custom/run"
 
 
-def test_audio_filter_puts_silence_before_the_sound():
-    assert player.audio_filter(1.5, lead_in_s=0.8) == "adelay=800:all=1,volume=1.5"
-    assert player.audio_filter(1.0, lead_in_s=0) == "volume=1.0"
+def test_audio_filter_puts_quiet_noise_before_the_sound():
+    graph = player.audio_filter(1.5, lead_in_s=0.8, noise=0.005)
+    assert "anoisesrc=d=0.8:c=pink" in graph and ":a=0.005" in graph
+    assert "volume=1.5" in graph
+    assert graph.endswith("[lead][snd]concat=n=2:v=0:a=1[out]")
+
+
+def test_audio_filter_silent_lead_in_and_none():
+    assert "anullsrc" in player.audio_filter(1.0, lead_in_s=0.5, noise=0)
+    assert player.audio_filter(1.0, lead_in_s=0).endswith("volume=1.0[out]")

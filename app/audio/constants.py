@@ -4,11 +4,17 @@
 SAMPLE_RATE = 44100
 CHANNELS = 2
 
-#: Silence played before every sound. A Bluetooth speaker's audio link
-#: (A2DP) is opened only when playback starts and takes a few hundred ms to
-#: carry sound, so without this the first syllable is lost ("click-ль
-#: обнаружена" for "Цель обнаружена", 2026-12-30). Costs this much latency.
-LEAD_IN_SILENCE_S = 0.8
+#: Lead-in played before every sound. A Bluetooth speaker's audio link
+#: (A2DP) opens only when playback starts and takes a few hundred ms to carry
+#: sound, and small speakers also mute their amplifier on digital silence and
+#: fade in on real signal. Either way the first syllable was lost ("click-ль
+#: обнаружена" for "Цель обнаружена", 2026-12-30; with a silent lead-in the
+#: "Ц" was still cut). So the lead-in is very quiet pink noise, which keeps
+#: the amplifier awake: about -46 dBFS, near the speaker's own hiss. Raise
+#: the amplitude if starts are still cut; 0 = plain silence. Costs
+#: LEAD_IN_S of latency per sound.
+LEAD_IN_S = 0.8
+LEAD_IN_NOISE_AMPLITUDE = 0.005
 
 #: Maximum accepted size for an uploaded audio file, in bytes.
 MAX_AUDIO_BYTES = 20 * 1024 * 1024  # 20 MB

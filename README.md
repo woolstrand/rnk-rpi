@@ -530,8 +530,10 @@ enables lingering for the user (so PipeWire runs without a login, and the
 service can reach it: the player fills in `XDG_RUNTIME_DIR`), and installs
 `scripts/wireplumber-rnk.conf` (never switches to the low-quality headset
 profile). The speaker's audio link opens only when a sound starts and needs
-a few hundred ms, so the player puts `LEAD_IN_SILENCE_S` (0.8 s) of silence
-before every sound; without it the first syllable is lost.
+a few hundred ms, and small speakers mute their amplifier on digital
+silence, so the player puts `LEAD_IN_S` (0.8 s) of very quiet pink noise
+(`LEAD_IN_NOISE_AMPLITUDE`, about -46 dBFS) before every sound; without it
+the first syllable is lost.
 
 Pair a speaker once (put it in pairing mode first):
 
