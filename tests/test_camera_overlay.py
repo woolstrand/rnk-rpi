@@ -125,3 +125,14 @@ def test_snapshot_overlay_unavailable_serves_plain_frame(client, fake_ptz, fake_
     assert resp.status_code == 200
     assert resp.headers["X-Overlay"] == "unavailable"
     assert resp.data == b"\xff\xd8\xff\xd9"
+
+
+def test_overlay_endpoint_custom_lines(client):
+    g = client.get("/rnk/camera/overlay?pan=0&tilt=-0.6&lines=10,30,60").get_json()
+    assert [l["distance_cm"] for l in g["floor_lines"]] == [10, 30, 60]
+    assert g["floor_lines"][0]["label"] == "10 cm"
+
+
+@pytest.mark.parametrize("lines", ["a,b", "0", "-5", ",".join(["10"] * 51)])
+def test_overlay_endpoint_rejects_bad_lines(client, lines):
+    assert client.get(f"/rnk/camera/overlay?pan=0&tilt=0&lines={lines}").status_code == 400

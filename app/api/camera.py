@@ -284,8 +284,21 @@ def overlay_marks():
 
     Uses the camera's current position, or ``?pan=..&tilt=..``
     (body-relative) when given, e.g. for a target the camera is moving to.
+    ``?lines=10,20,30`` replaces the floor lines' distances (cm, at most
+    50), e.g. a dense table for turning a feet row into a distance.
     Positions are fractions of the frame (0..1).
     """
+    distances = None
+    lines_arg = request.args.get("lines")
+    if lines_arg:
+        try:
+            distances = [float(v) for v in lines_arg.split(",") if v.strip()]
+        except ValueError:
+            return _error("'lines' must be comma-separated numbers", 400)
+        if not distances or len(distances) > 50 or not all(
+            math.isfinite(d) and 0 < d <= 2000 for d in distances
+        ):
+            return _error("'lines' must be 1-50 distances in (0, 2000] cm", 400)
     pan_arg, tilt_arg = request.args.get("pan"), request.args.get("tilt")
     if pan_arg is not None or tilt_arg is not None:
         try:
@@ -302,4 +315,4 @@ def overlay_marks():
         if position is None:
             return _error("camera position unavailable", 502)
         pan, tilt = position
-    return jsonify(overlay.geometry(pan, tilt))
+    return jsonify(overlay.geometry(pan, tilt, distances_cm=distances))

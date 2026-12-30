@@ -96,16 +96,21 @@ def _wrap(deg: float) -> int:
     return int((round(deg) + 180) % 360 - 180)
 
 
-def geometry(pan: float, tilt: float, model: CameraModel = DEFAULT_MODEL) -> dict:
-    """Overlay marks for a camera at body-relative ``pan``/``tilt``."""
+def geometry(pan: float, tilt: float, model: CameraModel = DEFAULT_MODEL,
+             distances_cm=None) -> dict:
+    """Overlay marks for a camera at body-relative ``pan``/``tilt``.
+
+    ``distances_cm`` replaces the floor lines' distances, e.g. a dense list
+    a client interpolates to turn a feet row into a distance.
+    """
     yaw = model.yaw_deg(pan)
     floor_lines = []
     if abs((yaw + 180) % 360 - 180) <= FLOOR_LINES_MAX_YAW_DEG:
-        for d in model.distance_lines_cm:
+        for d in (distances_cm or model.distance_lines_cm):
             row = model.floor_row(d, tilt)
             if row is not None:
                 floor_lines.append({"distance_cm": d, "y": round(row / REF_HEIGHT, 4),
-                                    "label": f"{d} cm"})
+                                    "label": f"{d:g} cm"})
 
     ahead = model.x_for_bearing(0.0, pan)
     ahead_x = round(ahead / REF_WIDTH, 4) if 0 <= ahead < REF_WIDTH else None
