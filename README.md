@@ -224,7 +224,21 @@ curl -X POST http://<pi-ip>:5000/rnk/schedule \
 curl -X POST http://<pi-ip>:5000/rnk/schedule \
   -H 'Content-Type: application/json' \
   -d '{"rotate": 35, "speed": 0.6}'
+
+# Lunge 50 cm, fast (games)
+curl -X POST http://<pi-ip>:5000/rnk/schedule \
+  -H 'Content-Type: application/json' \
+  -d '{"move": 50, "speed": 1.0, "profile": "sport"}'
 ```
+
+`profile` (optional): `"precise"` (default) brakes gently (`DECEL_TPS2`)
+so moves stop on target, and caps rotations at `ROTATE_MAX_SPEED`.
+`"sport"` is for games: about 3x harder starts and stops
+(`SPORT_ACCEL_TPS2`/`SPORT_DECEL_TPS2`) and faster turns
+(`SPORT_ROTATE_MAX_SPEED`), so short moves are roughly twice as fast, at
+the price of a few cm of overshoot. Coast compensation learns sport moves
+separately (`move-sport:*`, `rotate-sport:*`). The motion report carries
+`"profile"`.
 
 Response `202`:
 

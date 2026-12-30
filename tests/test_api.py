@@ -12,7 +12,8 @@ def test_post_move_returns_202(client):
     assert resp.status_code == 202
     data = resp.get_json()
     assert data["status"] == "queued"
-    assert data["command"] == {"kind": "move", "value": 70.0, "speed": pytest.approx(0.4)}
+    assert data["command"] == {"kind": "move", "value": 70.0, "speed": pytest.approx(0.4),
+                               "profile": "precise"}
     assert data["position"] == 1
     assert data["queue_size"] >= 1
 
@@ -24,6 +25,7 @@ def test_post_rotate_returns_202(client):
         "kind": "rotate",
         "value": 35.0,
         "speed": pytest.approx(0.4),
+        "profile": "precise",
     }
 
 
@@ -46,6 +48,7 @@ def test_post_rotate_returns_202(client):
         {"move": 10, "speed": 0},  # speed out of range
         {"move": 10, "speed": 1.5},  # speed out of range
         {"move": 10, "speed": "fast"},  # speed not a number
+        {"move": 10, "profile": "turbo"},  # unknown profile
     ],
 )
 def test_post_invalid_payload_returns_400(client, payload):
@@ -57,7 +60,8 @@ def test_post_invalid_payload_returns_400(client, payload):
 def test_post_move_accepts_custom_speed(client):
     resp = client.post("/rnk/schedule", json={"move": 70, "speed": 1.0})
     assert resp.status_code == 202
-    assert resp.get_json()["command"] == {"kind": "move", "value": 70.0, "speed": 1.0}
+    assert resp.get_json()["command"] == {"kind": "move", "value": 70.0, "speed": 1.0,
+                                          "profile": "precise"}
 
 
 def test_post_negative_move_returns_202(client):
@@ -67,6 +71,7 @@ def test_post_negative_move_returns_202(client):
         "kind": "move",
         "value": -70.0,
         "speed": pytest.approx(0.4),
+        "profile": "precise",
     }
 
 
@@ -77,6 +82,7 @@ def test_post_negative_rotate_returns_202(client):
         "kind": "rotate",
         "value": -35.0,
         "speed": pytest.approx(0.4),
+        "profile": "precise",
     }
 
 
@@ -219,3 +225,9 @@ def test_coast_endpoints(client):
     assert client.get("/rnk/coast").get_json()["coast_ticks"] == {} or True
     assert client.post("/rnk/coast/reset").get_json()["status"] == "ok"
     assert client.get("/rnk/coast").get_json()["coast_ticks"] == {}
+
+
+def test_post_sport_profile(client):
+    resp = client.post("/rnk/schedule", json={"move": 50, "speed": 1.0, "profile": "sport"})
+    assert resp.status_code == 202
+    assert resp.get_json()["command"]["profile"] == "sport"

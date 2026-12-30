@@ -89,8 +89,12 @@ class MotionController:
         speed: float,
         now: float,
         limits: Optional[Dict[str, int]] = None,
+        accel_tps2: float = None,
+        decel_tps2: float = None,
     ):
         self.target = int(target_ticks)
+        self.accel_tps2 = constants.ACCEL_TPS2 if accel_tps2 is None else accel_tps2
+        self.decel_tps2 = constants.DECEL_TPS2 if decel_tps2 is None else decel_tps2
         # Tick count at which each wheel is cut off (<= target).
         self.limits = {
             side: max(1, min(self.target, int((limits or {}).get(side, self.target))))
@@ -182,8 +186,8 @@ class MotionController:
         v_min = min(constants.MIN_PROFILE_TPS, self.cruise_tps)
         # Fastest speed from which DECEL_TPS2 still gets down to creep
         # speed by the target.
-        v_stop = math.sqrt(v_min * v_min + 2.0 * constants.DECEL_TPS2 * remaining)
-        v = min(self.plan_vel + constants.ACCEL_TPS2 * dt, self.cruise_tps, v_stop)
+        v_stop = math.sqrt(v_min * v_min + 2.0 * self.decel_tps2 * remaining)
+        v = min(self.plan_vel + self.accel_tps2 * dt, self.cruise_tps, v_stop)
         v = max(v, v_min)
         new_pos = min(self.plan_pos + v * dt, float(self.target))
 
@@ -237,7 +241,7 @@ class MotionController:
             # by its target. Otherwise a lagging wheel sprints to catch up
             # and coasts far past the target after being cut off.
             limit = self.limits[side]
-            v_cap = math.sqrt(v_min * v_min + 2.0 * constants.DECEL_TPS2 * max(0, limit - t))
+            v_cap = math.sqrt(v_min * v_min + 2.0 * self.decel_tps2 * max(0, limit - t))
             duty = min(duty, _feedforward(v_cap) + constants.GOVERNOR_DUTY_MARGIN)
             if w.speed_tps > v_cap * constants.GOVERNOR_OVERSPEED:
                 duty = 0.0  # brake (L298N inputs both low)
@@ -340,18 +344,21 @@ class MotionController:
         return ", ".join(parts)
 
 
-def planned_duration_s(target_ticks: int, speed: float) -> float:
+def planned_duration_s(target_ticks: int, speed: float, accel_tps2: float = None,
+                       decel_tps2: float = None) -> float:
     """How long the speed profile alone takes to reach ``target_ticks``:
     the duration of an unloaded, perfectly tracking move. Used to flag
     commands that took far longer (something was in the way)."""
+    accel = constants.ACCEL_TPS2 if accel_tps2 is None else accel_tps2
+    decel = constants.DECEL_TPS2 if decel_tps2 is None else decel_tps2
     cruise = max(constants.MIN_PROFILE_TPS, speed * constants.MAX_WHEEL_SPEED_TPS)
     v_min = min(constants.MIN_PROFILE_TPS, cruise)
     dt = 0.01
     pos = vel = t = 0.0
     while pos < target_ticks and t < 600.0:
         remaining = target_ticks - pos
-        v_stop = math.sqrt(v_min * v_min + 2.0 * constants.DECEL_TPS2 * remaining)
-        vel = max(v_min, min(vel + constants.ACCEL_TPS2 * dt, cruise, v_stop))
+        v_stop = math.sqrt(v_min * v_min + 2.0 * decel * remaining)
+        vel = max(v_min, min(vel + accel * dt, cruise, v_stop))
         pos += vel * dt
         t += dt
     return t

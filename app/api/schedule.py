@@ -64,7 +64,11 @@ def _parse_command(payload):
     if not math.isfinite(speed) or not (0 < speed <= 1):
         raise ValueError("'speed' must be a finite number within (0, 1]")
 
-    return kind, value, speed
+    profile = payload.get("profile", "precise")
+    if profile not in ("precise", "sport"):
+        raise ValueError("'profile' must be \"precise\" or \"sport\"")
+
+    return kind, value, speed, profile
 
 
 @rnk_bp.post("/schedule")
@@ -73,7 +77,8 @@ def schedule():
 
     Accepts ``{"move": <cm>}`` or ``{"rotate": <deg>}``, plus an optional
     ``"speed"`` (fraction of the calibrated max wheel speed, (0, 1],
-    default 0.4). Positive values
+    default 0.4) and ``"profile"``: "precise" (default) or "sport" (games:
+    fast starts/stops and turns, a few cm of overshoot). Positive values
     move forward / rotate clockwise; negative values move backward /
     rotate counter-clockwise. Commands execute strictly one by one, in
     the order received.
@@ -83,13 +88,13 @@ def schedule():
         return _error("request body must be valid JSON", 400)
 
     try:
-        kind, value, speed = _parse_command(payload)
+        kind, value, speed, profile = _parse_command(payload)
     except ValueError as exc:
         return _error(str(exc), 400)
 
     scheduler = _scheduler()
     try:
-        command_id, position = scheduler.submit(kind, value, speed)
+        command_id, position = scheduler.submit(kind, value, speed, profile)
     except ValueError as exc:
         return _error(str(exc), 400)
     except RuntimeError as exc:
@@ -102,7 +107,7 @@ def schedule():
             {
                 "status": "queued",
                 "id": command_id,
-                "command": {"kind": kind, "value": value, "speed": speed},
+                "command": {"kind": kind, "value": value, "speed": speed, "profile": profile},
                 "position": position,
                 "queue_size": scheduler.queue_size,
             }

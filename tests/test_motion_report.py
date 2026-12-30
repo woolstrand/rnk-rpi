@@ -197,6 +197,7 @@ class _StubController:
     def __init__(self, target, stalls):
         self.target = target
         self._stalls = stalls
+        self.accel_tps2, self.decel_tps2 = constants.ACCEL_TPS2, constants.DECEL_TPS2
 
     def wheel_stats(self):
         return {
@@ -247,3 +248,44 @@ def test_rotation_duration_rule(elapsed, planned, expected):
 def test_move_duration_rule_unchanged():
     assert _overran(2.1, 1.0, rotating=False) is True
     assert _overran(1.9, 1.0, rotating=False) is False
+
+
+# --- sport profile ----------------------------------------------------------
+
+from app.scheduler import PROFILES, effective_speed
+
+
+def test_sport_profile_is_faster_for_short_moves():
+    ticks = kinematics.move_ticks(50)
+    precise = planned_duration_s(ticks, 1.0)
+    sport = planned_duration_s(ticks, 1.0, constants.SPORT_ACCEL_TPS2, constants.SPORT_DECEL_TPS2)
+    assert sport < precise * 0.75
+
+
+def test_controller_uses_profile_limits():
+    c = MotionController(500, 1.0, 0.0, accel_tps2=1400.0, decel_tps2=900.0)
+    assert (c.accel_tps2, c.decel_tps2) == (1400.0, 900.0)
+    d = MotionController(500, 1.0, 0.0)
+    assert (d.accel_tps2, d.decel_tps2) == (constants.ACCEL_TPS2, constants.DECEL_TPS2)
+
+
+def test_sport_rotations_are_capped_higher():
+    from app.scheduler import Command
+    precise = Command(kind="rotate", value=90, speed=1.0)
+    sport = Command(kind="rotate", value=90, speed=1.0, profile="sport")
+    assert effective_speed(precise) == constants.ROTATE_MAX_SPEED
+    assert effective_speed(sport) == constants.SPORT_ROTATE_MAX_SPEED > constants.ROTATE_MAX_SPEED
+
+
+def test_sport_move_reports_profile_and_learns_coast_separately(sched):
+    s, _ = sched
+    cmd_id, _ = s.submit("move", 10, 1.0, "sport")
+    assert wait_until(lambda: s.last_motion is not None and not s.is_busy)
+    assert s.last_motion["id"] == cmd_id and s.last_motion["profile"] == "sport"
+    assert all(k.startswith("move-sport:") for k in s.coast.snapshot())
+
+
+def test_unknown_profile_rejected(sched):
+    s, _ = sched
+    with pytest.raises(ValueError):
+        s.submit("move", 10, 1.0, "turbo")

@@ -157,6 +157,16 @@ ACCEL_TPS2 = 800.0
 #: Measured coasting suggested ~350 for the weaker wheel during rotations.
 DECEL_TPS2 = 300.0
 
+#: "sport" motion profile (POST /rnk/schedule {"profile": "sport"}): for
+#: games, where speed matters more than stopping on the exact tick. Brakes
+#: about 3x harder than the platform can really stop, so it coasts a few cm
+#: past the target (coast compensation learns sport moves separately), and
+#: turns faster than the precise rotation cap. Short lunges get roughly
+#: twice as fast: a 50 cm move peaks at ~78 cm/s instead of ~57.
+SPORT_ACCEL_TPS2 = 1400.0
+SPORT_DECEL_TPS2 = 900.0
+SPORT_ROTATE_MAX_SPEED = 0.9
+
 #: Creep speed (ticks/s): deceleration ends at this speed right at the
 #: target, so wheels are cut off slowly and coast only a few ticks; also
 #: the slowest planned speed, so the final approach doesn't crawl forever.

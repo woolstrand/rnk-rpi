@@ -62,6 +62,7 @@ class Command:
     added_at: float = field(default_factory=time.time)
     generation: int = field(default=0, repr=False)
     id: int = 0
+    profile: str = "precise"
 
     def to_dict(self) -> dict:
         return {
@@ -69,6 +70,7 @@ class Command:
             "kind": self.kind,
             "value": self.value,
             "speed": self.speed,
+            "profile": self.profile,
             "added_at": self.added_at,
         }
 
@@ -85,11 +87,30 @@ class _Run:
     error: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class Profile:
+    """How a command moves: "precise" (default: gentle braking, accurate
+    stops, rotations capped) or "sport" (games: fast starts and stops,
+    faster turns, a few cm of overshoot). See SPORT_* in constants."""
+
+    accel_tps2: float
+    decel_tps2: float
+    rotate_max_speed: float
+    coast_suffix: str  # sport moves coast differently: learned separately
+
+
+PROFILES = {
+    "precise": Profile(constants.ACCEL_TPS2, constants.DECEL_TPS2, constants.ROTATE_MAX_SPEED, ""),
+    "sport": Profile(constants.SPORT_ACCEL_TPS2, constants.SPORT_DECEL_TPS2,
+                     constants.SPORT_ROTATE_MAX_SPEED, "-sport"),
+}
+
+
 def effective_speed(cmd: Command) -> float:
-    """Speed a command actually runs at: rotations are capped at
-    ROTATE_MAX_SPEED, for precision."""
+    """Speed a command actually runs at: rotations are capped (for
+    precision; less so in the sport profile)."""
     if cmd.kind == "rotate":
-        return min(cmd.speed, constants.ROTATE_MAX_SPEED)
+        return min(cmd.speed, PROFILES[cmd.profile].rotate_max_speed)
     return cmd.speed
 
 
@@ -137,14 +158,16 @@ class CommandScheduler:
             self._worker.start()
 
     def enqueue(
-        self, kind: str, value: float, speed: float = constants.DEFAULT_SPEED
+        self, kind: str, value: float, speed: float = constants.DEFAULT_SPEED,
+        profile: str = "precise",
     ) -> int:
         """Add a command to the queue; returns its 1-based queue position.
         See :meth:`submit`."""
-        return self.submit(kind, value, speed)[1]
+        return self.submit(kind, value, speed, profile)[1]
 
     def submit(
-        self, kind: str, value: float, speed: float = constants.DEFAULT_SPEED
+        self, kind: str, value: float, speed: float = constants.DEFAULT_SPEED,
+        profile: str = "precise",
     ) -> tuple:
         """Add a command to the queue.
 
@@ -174,6 +197,8 @@ class CommandScheduler:
 
         if not (0 < speed <= 1):
             raise ValueError(f"speed must be within (0, 1], got {speed}")
+        if profile not in PROFILES:
+            raise ValueError(f"profile must be one of {sorted(PROFILES)}, got {profile!r}")
 
         with self._lock:
             if self._error is not None:
@@ -187,6 +212,7 @@ class CommandScheduler:
                 speed=float(speed),
                 generation=self._generation,
                 id=next(self._ids),
+                profile=profile,
             )
             self._queue.put_nowait(cmd)
             return cmd.id, self._queue.qsize()
@@ -350,11 +376,15 @@ class CommandScheduler:
             return None
 
         directions = {"left": left_dir, "right": right_dir}
-        limits = self._coast.limits(cmd.kind, target_ticks, directions)
+        profile = PROFILES[cmd.profile]
+        limits = self._coast.limits(cmd.kind + profile.coast_suffix, target_ticks, directions)
         speed = effective_speed(cmd)
         # Arm per-wheel limits and zero the counters while still stopped.
         self._driver.begin_motion(left_dir, right_dir, target_ticks, limits=limits)
-        controller = MotionController(target_ticks, speed, time.monotonic(), limits=limits)
+        controller = MotionController(
+            target_ticks, speed, time.monotonic(), limits=limits,
+            accel_tps2=profile.accel_tps2, decel_tps2=profile.decel_tps2,
+        )
         capped = f" (requested {cmd.speed:.2f}, capped)" if speed < cmd.speed else ""
         log.info(
             "executing %s %s at speed %.2f%s (cruise %.0f ticks/s) for %d encoder ticks "
@@ -436,7 +466,8 @@ class CommandScheduler:
         if run.outcome == "completed":
             stats = run.controller.wheel_stats()
             self._coast.update(
-                run.cmd.kind, run.directions, run.limits, last,
+                run.cmd.kind + PROFILES[run.cmd.profile].coast_suffix,
+                run.directions, run.limits, last,
                 exclude=[side for side in SIDES if stats[side]["stalled_short"]],
             )
 
@@ -460,7 +491,8 @@ class CommandScheduler:
         left_cm = kinematics.wheel_travel_cm(ticks["left"], run.directions["left"])
         right_cm = kinematics.wheel_travel_cm(ticks["right"], run.directions["right"])
         heading = kinematics.heading_change_deg(left_cm, right_cm)
-        planned = planned_duration_s(controller.target, effective_speed(cmd))
+        planned = planned_duration_s(controller.target, effective_speed(cmd),
+                                     controller.accel_tps2, controller.decel_tps2)
         stats = controller.wheel_stats()
 
         reasons = []
@@ -481,6 +513,7 @@ class CommandScheduler:
             "kind": cmd.kind,
             "value": cmd.value,
             "speed": effective_speed(cmd),
+            "profile": cmd.profile,
             "outcome": run.outcome,
             "error": run.error,
             "target_ticks": controller.target,
