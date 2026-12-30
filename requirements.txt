@@ -13,3 +13,5 @@ python-dotenv>=1.0
 # inside virtualenvs; install straight from GitHub, which has the fix
 # ("wsdl installation path compatible with virtual environments").
 onvif-zeep @ git+https://github.com/FalkTannhaeuser/python-onvif-zeep.git
+# Pillow draws the distance overlay on snapshots (GET /rnk/camera/snapshot?overlay=true)
+Pillow>=10.0

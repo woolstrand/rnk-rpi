@@ -177,9 +177,10 @@ def fake_snapshot():
 
     def capture(scaled):
         calls.append(scaled)
-        return FAKE_JPEG_BYTES
+        return capture.frame
 
     capture.calls = calls
+    capture.frame = FAKE_JPEG_BYTES
     return capture
 
 

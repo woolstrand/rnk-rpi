@@ -23,7 +23,8 @@ The service exposes a small HTTP API:
 | POST   | `/rnk/camera/ptz/stop`  | Stop any in-progress camera movement                           |
 | POST   | `/rnk/camera/home`      | Point the camera straight ahead (body axis), tilt 0            |
 | GET    | `/rnk/camera/status`    | Current camera PTZ position + capabilities                     |
-| GET    | `/rnk/camera/snapshot`  | Capture a single JPEG frame from the camera's RTSP stream       |
+| GET    | `/rnk/camera/snapshot`  | Capture a single JPEG frame from the camera's RTSP stream (`?overlay=true`: with distance marks) |
+| GET    | `/rnk/camera/overlay`   | Distance/direction marks (JSON) for drawing over the video      |
 | POST   | `/rnk/audio/play`       | Upload an audio file and play it immediately on the default output |
 | GET    | `/rnk/audio/output`     | Which output playback goes to (Bluetooth speaker or built-in) |
 
@@ -437,6 +438,46 @@ curl 'http://<pi-ip>:5000/rnk/camera/snapshot?scaled=true' -o frame.jpg
 Returns `200` with `Content-Type: image/jpeg` on success, or `502` (JSON
 error body) if ffmpeg couldn't pull a frame (camera offline, wrong
 credentials, stream timeout, etc).
+
+Add `overlay=true` to get the frame with the distance overlay drawn on it
+(see below), for the camera's position at capture time. The response then
+carries `X-Overlay: drawn` (or `unavailable`: position unknown or Pillow
+missing; the plain frame is served) and `X-Camera-Pan`/`X-Camera-Tilt`.
+
+```bash
+curl 'http://<pi-ip>:5000/rnk/camera/snapshot?scaled=true&overlay=true' -o frame.jpg
+```
+
+### Distance overlay and `GET /rnk/camera/overlay`
+
+Marks that help people and vision models judge distance and direction in a
+frame (`app/camera/overlay.py`):
+
+* **floor lines** at 25 / 50 / 100 / 200 cm in front of the platform's
+  front edge (only while the camera looks within 60° of straight ahead);
+* a **rotate scale** along the top: a label is the `rotate` value (degrees,
+  clockwise positive) that turns the platform to face that column;
+* a cyan **straight-ahead line** (the body axis), and a caption such as
+  "looking 45 deg left, 6 deg up".
+
+The geometry comes from one lens model (equidistant, 418 px/rad at
+640x480; camera 18.8 cm above the floor, 7.5 cm behind the front edge,
+level at tilt -0.507; `OVERLAY_*` in `app/camera/constants.py`, fitted to
+field measurements with rnk-agent's `tools/fit_camera_model.py`). Distances
+are good to a few cm within 1 m; beyond 2 m they are rough (a few pixels
+of error is tens of cm at this camera height).
+
+`GET /rnk/camera/overlay` returns the marks as JSON for the camera's
+current position, or for `?pan=..&tilt=..` (e.g. a target it is moving
+to). Positions are fractions of the frame (0..1), so they fit any
+resolution; the web control panel draws them as SVG over its live video:
+
+```json
+{"pan": 0.0, "tilt": -0.5, "yaw_deg": 0.0, "pitch_deg": 0.4,
+ "caption": "looking ahead, level", "ahead_x": 0.5, "scale_y": 0.05,
+ "floor_lines": [{"distance_cm": 50, "y": 0.68, "label": "50 cm"}, ...],
+ "scale": [{"x": 0.5, "deg": 0, "major": true, "label": "0"}, ...]}
+```
 
 All `/rnk/camera/*` endpoints return `503` if no camera is configured
 (`CAMERA_IP` unset in `.env`).

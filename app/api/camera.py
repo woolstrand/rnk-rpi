@@ -8,6 +8,9 @@ Endpoints (mounted at ``/rnk/camera``):
   POST /rnk/camera/home          reset to the camera's home/center position
   GET  /rnk/camera/status        current PTZ position + capabilities
   GET  /rnk/camera/snapshot      capture a single JPEG frame from the stream
+                                 (?overlay=true draws the distance overlay)
+  GET  /rnk/camera/overlay       overlay marks (JSON) for the current or a
+                                 given pan/tilt, for drawing over video
 
 All endpoints return 503 if no camera is configured (see ``.env.example``).
 
@@ -23,7 +26,7 @@ import os
 
 from flask import Blueprint, Response, current_app, jsonify, request
 
-from ..camera import constants
+from ..camera import constants, overlay
 from ..camera.ptz import PTZError
 from ..camera.snapshot import SnapshotError
 
@@ -215,23 +218,88 @@ def status():
     return jsonify({**position, "capabilities": capabilities})
 
 
+def _flag(name: str) -> bool:
+    return request.args.get(name, "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _current_pan_tilt(controller):
+    """Body-relative (pan, tilt) from the camera, or None if unknown."""
+    if controller is None:
+        return None
+    try:
+        position = controller.status()
+    except Exception:
+        log.warning("PTZ status unavailable for overlay", exc_info=True)
+        return None
+    pan, tilt = camera_to_body_pan(position.get("pan")), position.get("tilt")
+    if pan is None or tilt is None:
+        return None
+    return pan, tilt
+
+
 @camera_bp.get("/snapshot")
 def snapshot():
     """Capture and return a single JPEG frame from the RTSP stream.
 
-    Query param ``scaled=true`` downsizes the frame to 640x480; omit (or
-    ``scaled=false``) for the stream's native resolution.
+    Query params:
+      ``scaled=true``   downsize the frame to 640x480 (default: native size).
+      ``overlay=true``  draw the distance/direction overlay for the camera's
+                        position at capture time (default: plain frame).
+
+    With an overlay request the response carries ``X-Overlay: drawn`` or
+    ``X-Overlay: unavailable`` (pan/tilt unknown, or Pillow missing; the
+    plain frame is served then), plus ``X-Camera-Pan``/``X-Camera-Tilt``.
     """
     capture = _snapshot()
     if capture is None:
         return _error("camera is not configured", 503)
 
-    scaled = request.args.get("scaled", "false").strip().lower() in (
-        "1", "true", "yes",
-    )
+    scaled = _flag("scaled")
+    want_overlay = _flag("overlay")
+    position = _current_pan_tilt(_ptz()) if want_overlay else None
     try:
         jpeg_bytes = capture(scaled)
     except SnapshotError as exc:
         return _error(str(exc), 502)
 
-    return Response(jpeg_bytes, mimetype="image/jpeg")
+    headers = {}
+    if want_overlay:
+        headers["X-Overlay"] = "unavailable"
+        if position is not None:
+            pan, tilt = position
+            headers["X-Camera-Pan"] = f"{pan:.4f}"
+            headers["X-Camera-Tilt"] = f"{tilt:.4f}"
+            try:
+                jpeg_bytes = overlay.draw(jpeg_bytes, overlay.geometry(pan, tilt))
+                headers["X-Overlay"] = "drawn"
+            except overlay.OverlayUnavailable as exc:
+                log.warning("overlay not drawn: %s", exc)
+
+    return Response(jpeg_bytes, mimetype="image/jpeg", headers=headers)
+
+
+@camera_bp.get("/overlay")
+def overlay_marks():
+    """Overlay marks for drawing over the video (see app/camera/overlay.py).
+
+    Uses the camera's current position, or ``?pan=..&tilt=..``
+    (body-relative) when given, e.g. for a target the camera is moving to.
+    Positions are fractions of the frame (0..1).
+    """
+    pan_arg, tilt_arg = request.args.get("pan"), request.args.get("tilt")
+    if pan_arg is not None or tilt_arg is not None:
+        try:
+            pan, tilt = float(pan_arg), float(tilt_arg)
+        except (TypeError, ValueError):
+            return _error("'pan' and 'tilt' must both be numbers", 400)
+        if not (math.isfinite(pan) and math.isfinite(tilt)):
+            return _error("'pan' and 'tilt' must be finite", 400)
+    else:
+        controller = _ptz()
+        if controller is None:
+            return _error("camera is not configured", 503)
+        position = _current_pan_tilt(controller)
+        if position is None:
+            return _error("camera position unavailable", 502)
+        pan, tilt = position
+    return jsonify(overlay.geometry(pan, tilt))

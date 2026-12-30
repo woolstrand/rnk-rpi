@@ -39,3 +39,15 @@ SNAPSHOT_TIMEOUT_S = 10.0
 #: Downscaled snapshot dimensions (width, height), in pixels.
 SCALED_WIDTH = 640
 SCALED_HEIGHT = 480
+
+#: Overlay camera model (app/camera/overlay.py): equidistant lens fitted to
+#: the 2026-12-29 field measurements (9 floor points, rms 6 px), for 640x480
+#: frames. Re-fit with rnk-agent's tools/fit_camera_model.py after changing
+#: the camera's height or mount.
+OVERLAY_F_PX = 418.0               # px per radian
+OVERLAY_HEIGHT_CM = 18.8           # lens above the floor
+OVERLAY_EDGE_OFFSET_CM = 7.5       # lens behind the platform's front edge
+OVERLAY_TILT_LEVEL = -0.507        # tilt at which the camera looks level
+OVERLAY_TILT_DEG_PER_UNIT = 56.0
+OVERLAY_PAN_DEG_PER_UNIT = 180.0
+OVERLAY_DISTANCE_LINES_CM = (25, 50, 100, 200)
