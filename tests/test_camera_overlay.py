@@ -128,7 +128,7 @@ def test_snapshot_overlay_unavailable_serves_plain_frame(client, fake_ptz, fake_
 
 
 def test_overlay_endpoint_custom_lines(client):
-    g = client.get("/rnk/camera/overlay?pan=0&tilt=-0.6&lines=10,30,60").get_json()
+    g = client.get("/rnk/camera/overlay?pan=0&tilt=-0.85&lines=10,30,60").get_json()
     assert [l["distance_cm"] for l in g["floor_lines"]] == [10, 30, 60]
     assert g["floor_lines"][0]["label"] == "10 cm"
 
