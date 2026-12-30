@@ -10,10 +10,16 @@ Endpoints (mounted at ``/rnk/camera``):
   GET  /rnk/camera/snapshot      capture a single JPEG frame from the stream
 
 All endpoints return 503 if no camera is configured (see ``.env.example``).
+
+Pan is body-relative: 0 is straight along the platform's axis, whatever
+the camera mount's own zero is (``constants.PAN_ZERO`` /
+``CAMERA_PAN_ZERO``). Absolute moves and status are converted; relative
+moves need no conversion.
 """
 
 import logging
 import math
+import os
 
 from flask import Blueprint, Response, current_app, jsonify, request
 
@@ -32,6 +38,31 @@ def _ptz():
 
 def _snapshot():
     return current_app.extensions.get("snapshot_source")
+
+
+def pan_zero() -> float:
+    """Camera pan that faces straight along the body (see PAN_ZERO)."""
+    raw = os.environ.get("CAMERA_PAN_ZERO")
+    return float(raw) if raw not in (None, "") else constants.PAN_ZERO
+
+
+def _wrap_pan(pan: float) -> float:
+    """Wrap into [-1, 1]: pan +-1 is the same direction (behind)."""
+    if pan > constants.PAN_MAX:
+        pan -= 2.0
+    elif pan < constants.PAN_MIN:
+        pan += 2.0
+    return pan
+
+
+def body_to_camera_pan(pan: float) -> float:
+    return _wrap_pan(pan + pan_zero())
+
+
+def camera_to_body_pan(pan):
+    if pan is None:
+        return None
+    return round(_wrap_pan(pan - pan_zero()), 6)
 
 
 def _error(message: str, status: int):
@@ -88,7 +119,7 @@ def ptz_absolute():
         return _error(str(exc), 400)
 
     try:
-        controller.absolute_move(pan, tilt, zoom)
+        controller.absolute_move(body_to_camera_pan(pan), tilt, zoom)
     except PTZError as exc:
         return _error(str(exc), 501)
     except Exception:
@@ -145,12 +176,21 @@ def ptz_stop():
 
 @camera_bp.post("/home")
 def home():
-    """Reset pan/tilt to the camera's home/central position."""
+    """Point the camera straight ahead along the body, level-ish (tilt 0).
+
+    With a pan-zero correction this is an absolute move to it; otherwise
+    the camera's own home preset (or center).
+    """
     controller = _ptz()
     if controller is None:
         return _error("camera is not configured", 503)
     try:
-        controller.home()
+        zero = pan_zero()
+        if zero and controller.capabilities().get("absolute"):
+            # the camera's own home is its mount zero, not body-forward
+            controller.absolute_move(zero, 0.0)
+        else:
+            controller.home()
     except PTZError as exc:
         return _error(str(exc), 501)
     except Exception:
@@ -171,6 +211,7 @@ def status():
     except Exception:
         log.exception("PTZ status query failed")
         return _error("camera communication failed", 502)
+    position = {**position, "pan": camera_to_body_pan(position.get("pan"))}
     return jsonify({**position, "capabilities": capabilities})
 
 

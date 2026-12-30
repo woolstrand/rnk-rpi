@@ -12,6 +12,16 @@ PAN_MAX = 1.0
 TILT_MIN = -1.0
 TILT_MAX = 1.0
 
+#: Camera pan (ONVIF generic units, positive = left) at which the camera
+#: looks straight along the platform's body axis. The camera mount on this
+#: platform is turned ~9.6 deg to the right: at camera pan 0 the arrow on
+#: the platform edge (centred, pointing strictly forward) appears at
+#: x ~ 250 of 640 instead of 320 (418 px/rad), so body-forward is camera
+#: pan +9.6/180 = +0.053. The API works in body-relative pan: absolute
+#: moves add this, status subtracts it, home goes to it. Override per
+#: device with CAMERA_PAN_ZERO in .env (0 = no correction).
+PAN_ZERO = 0.053
+
 #: Absolute zoom range: 0.0 (fully wide) to 1.0 (fully tele).
 ZOOM_MIN = 0.0
 ZOOM_MAX = 1.0

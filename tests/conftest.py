@@ -13,6 +13,13 @@ from app import create_app
 from app.scheduler import CommandScheduler
 
 
+@pytest.fixture(autouse=True)
+def _no_camera_pan_zero(monkeypatch):
+    """Tests see raw camera pan unless they set CAMERA_PAN_ZERO themselves
+    (the real default corrects this platform's turned camera mount)."""
+    monkeypatch.setenv("CAMERA_PAN_ZERO", "0")
+
+
 class FakeMotorDriver:
     """Records calls and simulates wheels; never touches hardware.
 

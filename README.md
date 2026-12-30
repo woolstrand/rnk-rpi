@@ -21,7 +21,7 @@ The service exposes a small HTTP API:
 | POST   | `/rnk/camera/ptz/absolute` | Move the camera to an absolute pan/tilt/zoom position       |
 | POST   | `/rnk/camera/ptz/relative` | Move the camera by a pan/tilt/zoom delta                    |
 | POST   | `/rnk/camera/ptz/stop`  | Stop any in-progress camera movement                           |
-| POST   | `/rnk/camera/home`      | Reset the camera to its home/center position                   |
+| POST   | `/rnk/camera/home`      | Point the camera straight ahead (body axis), tilt 0            |
 | GET    | `/rnk/camera/status`    | Current camera PTZ position + capabilities                     |
 | GET    | `/rnk/camera/snapshot`  | Capture a single JPEG frame from the camera's RTSP stream       |
 | POST   | `/rnk/audio/play`       | Upload an audio file and play it immediately on the default output |
@@ -387,9 +387,24 @@ Stops any in-progress pan/tilt/zoom movement.
 curl -X POST http://<pi-ip>:5000/rnk/camera/home
 ```
 
-Resets pan/tilt to the camera's home/central position: uses the ONVIF
-`GotoHomePosition` preset if the camera has one, otherwise falls back to
-an absolute move to pan=0/tilt=0. Returns `501` if neither is supported.
+Points the camera straight ahead along the platform (body pan 0, tilt 0):
+an absolute move to the pan-zero correction (below). With the correction
+set to 0 it uses the ONVIF `GotoHomePosition` preset if the camera has one,
+otherwise an absolute move to pan=0/tilt=0. Returns `501` if neither is
+supported.
+
+#### Pan zero (camera mount correction)
+
+Pan in this API is **body-relative**: pan 0 looks straight along the
+platform's axis. The camera mount on this platform is turned ~9.6° to the
+right (at the camera's own pan 0 the centred, forward-pointing arrow on
+the platform edge appears at x ≈ 250 of 640 instead of 320), so the
+service adds `PAN_ZERO = 0.053` (camera units, positive = left; 1.0 =
+180°) to absolute moves, subtracts it from `status`, and `home` goes to
+it. Relative moves are unaffected. Set `CAMERA_PAN_ZERO` in `.env` after
+re-mounting the camera (0 disables the correction). To measure it: tilt
+down until the arrow is visible at body pan 0 and adjust until it sits on
+the image's centre column.
 
 ### `GET /rnk/camera/status`
 
