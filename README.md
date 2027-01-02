@@ -580,10 +580,17 @@ it's a plain TCP server (default port `5001`, see
 in practice, rnk-agent's speech pipeline (see its README).
 
 At startup, the service probes the camera's RTSP stream for an audio
-track (`ffprobe`). If the camera isn't configured, has no audio track, or
-is unreachable, audio streaming is disabled and a clear error is logged —
-the rest of the service (motor control, camera PTZ/snapshot, audio
-playback) is unaffected.
+track (`ffprobe`). If the camera has no audio track or is unreachable
+(it usually finishes booting after the Pi), port 5001 stays closed and
+the probe is retried every `PROBE_RETRY_S` (10 s), with a warning logged
+about once a minute; the rest of the service (motor control, camera
+PTZ/snapshot, audio playback) is unaffected. If the camera isn't
+configured at all, audio streaming stays off.
+
+Once streaming, a watchdog kills ffmpeg when no audio arrives for
+`STALL_TIMEOUT_S` (5 s): the camera has been seen to keep the RTSP
+session open but stop sending. That closes the client's connection, and
+its reconnect starts a fresh capture.
 
 The capture side is deliberately decoupled from the streaming server
 (`AudioStreamServer` only depends on the `AudioSource` interface in
