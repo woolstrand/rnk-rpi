@@ -27,6 +27,7 @@ The service exposes a small HTTP API:
 | GET    | `/rnk/camera/overlay`   | Distance/direction marks (JSON) for drawing over the video      |
 | POST   | `/rnk/audio/play`       | Upload an audio file and play it immediately on the default output |
 | GET    | `/rnk/audio/output`     | Which output playback goes to (Bluetooth speaker or built-in) |
+| GET/POST | `/rnk/audio/test`     | Speaker test sound: `{"playing": true\|false}` starts/stops a beep pattern (auto-stops after 2 min) |
 
 It also runs a plain TCP server (default port `5001`, not part of the HTTP
 API above) that continuously streams captured microphone audio to

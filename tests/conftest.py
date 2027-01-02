@@ -195,14 +195,48 @@ def fake_audio_player():
     return play
 
 
+class FakeProc:
+    """Stands in for a Popen: alive until killed."""
+
+    def __init__(self):
+        self.returncode = None
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.returncode = -9
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
 @pytest.fixture
-def app(fast_motion_timing, fake_driver, fake_ptz, fake_snapshot, fake_audio_player):
+def fake_test_tone():
+    from app.audio.test_tone import TestTone
+
+    spawned = []
+
+    def spawn():
+        procs = [FakeProc(), FakeProc()]
+        spawned.append(procs)
+        return procs
+
+    tone = TestTone(spawn=spawn, max_s=60)
+    tone.spawned = spawned
+    return tone
+
+
+@pytest.fixture
+def app(fast_motion_timing, fake_driver, fake_ptz, fake_snapshot, fake_audio_player,
+        fake_test_tone):
     """Flask app wired to a fake driver/camera and a started scheduler."""
     application = create_app(
         driver=fake_driver,
         ptz_controller=fake_ptz,
         snapshot_source=fake_snapshot,
         audio_player=fake_audio_player,
+        audio_test_tone=fake_test_tone,
     )
     application.config["TESTING"] = True
     application.extensions["scheduler"].start()

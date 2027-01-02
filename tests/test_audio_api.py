@@ -209,3 +209,52 @@ def test_audio_filter_puts_quiet_noise_before_the_sound():
 def test_audio_filter_silent_lead_in_and_none():
     assert "anullsrc" in player.audio_filter(1.0, lead_in_s=0.5, noise=0)
     assert player.audio_filter(1.0, lead_in_s=0).endswith("volume=1.0[out]")
+
+
+# -- speaker test sound ---------------------------------------------------------
+
+
+def test_test_tone_starts_and_stops(client, fake_test_tone):
+    assert client.get("/rnk/audio/test").get_json() == {"playing": False}
+
+    resp = client.post("/rnk/audio/test", json={"playing": True})
+    assert resp.status_code == 200 and resp.get_json() == {"playing": True}
+    assert client.get("/rnk/audio/test").get_json() == {"playing": True}
+
+    # starting again while playing doesn't start a second one
+    client.post("/rnk/audio/test", json={"playing": True})
+    assert len(fake_test_tone.spawned) == 1
+
+    resp = client.post("/rnk/audio/test", json={"playing": False})
+    assert resp.get_json() == {"playing": False}
+    assert all(p.returncode == -9 for p in fake_test_tone.spawned[0])
+
+
+def test_test_tone_rejects_bad_body(client):
+    for body in ({}, {"playing": "yes"}, None):
+        resp = client.post("/rnk/audio/test", json=body)
+        assert resp.status_code == 400
+
+
+def test_test_tone_stops_by_itself():
+    import time
+
+    from app.audio.test_tone import TestTone
+    from tests.conftest import FakeProc
+
+    procs = [FakeProc(), FakeProc()]
+    tone = TestTone(spawn=lambda: procs, max_s=0.1)
+    tone.start()
+    assert tone.playing
+    time.sleep(0.4)
+    assert not tone.playing
+    assert all(p.returncode == -9 for p in procs)
+
+
+def test_test_tone_reports_stopped_when_player_dies(fake_test_tone):
+    fake_test_tone.start()
+    fake_test_tone.spawned[0][1].returncode = 1  # aplay exited (e.g. output gone)
+    assert not fake_test_tone.playing
+    fake_test_tone.start()  # can start again
+    assert len(fake_test_tone.spawned) == 2
+    fake_test_tone.stop()

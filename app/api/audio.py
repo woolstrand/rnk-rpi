@@ -4,6 +4,8 @@ Endpoints (mounted at ``/rnk/audio``):
 
   POST /rnk/audio/play    upload an audio file and play it immediately
   GET  /rnk/audio/output  which output playback goes to (Bluetooth or not)
+  GET  /rnk/audio/test    whether the speaker test sound is playing
+  POST /rnk/audio/test    {"playing": true|false}: start/stop the test sound
 """
 
 import logging
@@ -91,3 +93,35 @@ def current_output():
         return jsonify(output.default_output()), 200
     except output.OutputQueryError as exc:
         return _error(str(exc), 503)
+
+
+def _test_tone():
+    return current_app.extensions.get("audio_test_tone")
+
+
+@audio_bp.get("/test")
+def test_tone_state():
+    tone = _test_tone()
+    if tone is None:
+        return _error("audio playback is not configured", 503)
+    return jsonify({"playing": tone.playing}), 200
+
+
+@audio_bp.post("/test")
+def test_tone_set():
+    """Start or stop the speaker test sound: beeps until stopped, or until
+    TEST_TONE_MAX_S. Body: ``{"playing": true}`` or ``{"playing": false}``."""
+    tone = _test_tone()
+    if tone is None:
+        return _error("audio playback is not configured", 503)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("playing"), bool):
+        return _error("body must be JSON {\"playing\": true|false}", 400)
+    try:
+        if payload["playing"]:
+            tone.start()
+        else:
+            tone.stop()
+    except PlaybackError as exc:
+        return _error(str(exc), 502)
+    return jsonify({"playing": tone.playing}), 200

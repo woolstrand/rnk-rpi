@@ -24,3 +24,6 @@ MAX_AUDIO_BYTES = 20 * 1024 * 1024  # 20 MB
 DEFAULT_VOLUME = 1.0
 MIN_VOLUME = 0.0
 MAX_VOLUME = 4.0
+
+#: Speaker test sound (POST /rnk/audio/test) stops by itself after this long.
+TEST_TONE_MAX_S = 120.0

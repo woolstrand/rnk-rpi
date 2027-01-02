@@ -7,6 +7,7 @@ from flask import Flask
 from .audio.player import play_file
 from .audio.source import CameraAudioSource, probe_camera_audio
 from .audio.stream_server import AudioStreamServer
+from .audio.test_tone import TestTone
 from .camera.config import load_camera_config
 from .camera.ptz import PTZController
 from .camera.snapshot import capture_frame
@@ -24,6 +25,7 @@ def create_app(
     snapshot_source=None,
     audio_player=None,
     audio_stream_server=None,
+    audio_test_tone=None,
 ):
     """Application factory.
 
@@ -46,12 +48,16 @@ def create_app(
             from ``.env`` camera settings (extracting audio from the
             camera's RTSP stream), if configured; it isn't started here -
             see main.py.
+        audio_test_tone: A TestTone (or compatible fake) for the speaker
+            test sound. When omitted, the real ffmpeg/aplay one is used.
     """
     app = Flask(__name__)
     app.config.from_object(Config)
 
     if audio_player is None:
         audio_player = play_file
+    if audio_test_tone is None:
+        audio_test_tone = TestTone()
 
     if driver is None:
         driver = MotorDriver()
@@ -83,6 +89,7 @@ def create_app(
     app.extensions["snapshot_source"] = snapshot_source
     app.extensions["audio_player"] = audio_player
     app.extensions["audio_stream_server"] = audio_stream_server
+    app.extensions["audio_test_tone"] = audio_test_tone
 
     from .api.audio import audio_bp
     from .api.camera import camera_bp
