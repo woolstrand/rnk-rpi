@@ -174,3 +174,34 @@ def test_duties_stay_within_bounds():
             break
         for duty in result.duties.values():
             assert 0.0 <= duty <= 1.0
+
+
+def _draggy_right_plant(extra_dead_band=0.12):
+    """Right wheel needs extra duty to turn at all (more friction one way),
+    like the right wheel driving forward after the axle was re-tightened."""
+    nominal = make_plant()
+
+    def plant(side, duty, was_moving, ticks):
+        if side == "right":
+            return linear_speed(max(0.0, duty - extra_dead_band))
+        return nominal(side, duty, was_moving, ticks)
+
+    return plant
+
+
+def test_governor_relief_gets_a_draggy_wheel_to_its_target(monkeypatch):
+    monkeypatch.setattr(constants, "GOVERNOR_RELIEF_RATE", 0.0)
+    without = simulate(200, _draggy_right_plant(), speed=0.6)
+    monkeypatch.undo()
+    with_relief = simulate(200, _draggy_right_plant(), speed=0.6)
+
+    assert with_relief["result"].done and with_relief["ticks"] == {"left": 200, "right": 200}
+    assert with_relief["controller"].wheel_stats()["right"]["governor_relief"] > 0
+    # the crawl at the end is what relief removes
+    assert with_relief["time"] < without["time"] - 0.2
+
+
+def test_governor_relief_stays_off_for_a_nominal_wheel():
+    out = simulate(500, make_plant())
+    stats = out["controller"].wheel_stats()
+    assert all(s["governor_relief"] == 0 for s in stats.values())

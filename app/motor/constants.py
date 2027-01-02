@@ -190,6 +190,17 @@ INTEGRAL_LIMIT = 0.25
 GOVERNOR_DUTY_MARGIN = 0.05
 GOVERNOR_OVERSPEED = 1.15
 
+#: Governor relief: a wheel crawling below GOVERNOR_CRAWL_FRACTION x creep
+#: speed while behind the plan needs more duty than the shared feedforward
+#: model assumes (one wheel/direction with more friction - seen on the right
+#: wheel driving forward, which crawled the last ~25 ticks at ~30% duty for
+#: over a second). While it crawls, its duty cap rises by
+#: GOVERNOR_RELIEF_RATE per second; it holds while the wheel is between
+#: that and creep speed, and falls back at the same rate once it reaches
+#: creep speed. The overspeed brake above still applies, so it can't sprint.
+GOVERNOR_CRAWL_FRACTION = 0.5
+GOVERNOR_RELIEF_RATE = 0.5
+
 #: A wheel that should be moving but hasn't produced a tick for
 #: KICK_AFTER_S is treated as standing still and gets at least
 #: START_KICK_DUTY, to break static friction (start, or resuming after

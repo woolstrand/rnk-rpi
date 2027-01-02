@@ -78,6 +78,8 @@ class _Wheel:
     in_contact: bool = False
     in_boost: bool = False
     stalled_short: bool = False
+    governor_relief: float = 0.0
+    peak_governor_relief: float = 0.0
 
 
 class MotionController:
@@ -242,7 +244,21 @@ class MotionController:
             # and coasts far past the target after being cut off.
             limit = self.limits[side]
             v_cap = math.sqrt(v_min * v_min + 2.0 * self.decel_tps2 * max(0, limit - t))
-            duty = min(duty, _feedforward(v_cap) + constants.GOVERNOR_DUTY_MARGIN)
+            duty_cap = _feedforward(v_cap) + constants.GOVERNOR_DUTY_MARGIN
+            # Hysteresis, since the speed estimate is noisy at crawl speed:
+            # grow while crawling, hold in between, drain once it clearly
+            # moves at creep speed or more.
+            step = constants.GOVERNOR_RELIEF_RATE * dt
+            if (
+                err >= 1.0
+                and duty > duty_cap + w.governor_relief
+                and w.speed_tps < v_min * constants.GOVERNOR_CRAWL_FRACTION
+            ):
+                w.governor_relief = min(1.0, w.governor_relief + step)
+            elif err < 1.0 or w.speed_tps >= v_min:
+                w.governor_relief = max(0.0, w.governor_relief - step)
+            w.peak_governor_relief = max(w.peak_governor_relief, w.governor_relief)
+            duty = min(duty, duty_cap + w.governor_relief)
             if w.speed_tps > v_cap * constants.GOVERNOR_OVERSPEED:
                 duty = 0.0  # brake (L298N inputs both low)
             # Lowest regular (non-kick) duty since this wheel's last tick:
@@ -328,6 +344,7 @@ class MotionController:
                 "mid_motion_stalls": w.mid_motion_stalls,
                 "cutoff_tps": None if w.cutoff_tps is None else round(w.cutoff_tps),
                 "stalled_short": w.stalled_short,
+                "governor_relief": round(w.peak_governor_relief, 2),
             }
             for side, w in self.wheels.items()
         }
