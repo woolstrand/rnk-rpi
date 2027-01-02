@@ -557,8 +557,19 @@ bluetoothctl --timeout 20 scan on
 bluetoothctl pair <MAC> && bluetoothctl trust <MAC> && bluetoothctl connect <MAC>
 ```
 
-Trusted speakers reconnect by themselves when switched on. Notes from
-bring-up:
+Trusted speakers reconnect by themselves when switched on. A speaker can
+also drop the link while it stays on (the SC-NA30 did, with "Failure in
+Bluetooth audio transport", and nothing reconnected it: speech then went
+silently to the built-in output). So the service runs a keeper
+(`app/audio/bt_keeper.py`): every 15 s, if the default output isn't a
+Bluetooth speaker, it connects the paired, trusted audio sinks, the last
+connected one first. New outputs start at full volume
+(`device.routes.default-sink-volume`; WirePlumber's default of 0.4 is about
+-24 dB); WirePlumber remembers each device's volume afterwards. The Pi
+offers the speaker A2DP only: with the Hands-Free roles the old speaker
+tried Hands-Free, failed and dropped the link.
+
+Notes from bring-up:
 
 * The adapter may start soft-blocked: `rfkill unblock bluetooth`.
 * Use a Bluetooth 4.x/5.x dongle. A "CSR 4.0" clone that really was

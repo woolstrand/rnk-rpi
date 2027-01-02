@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from app import create_app
+from app.audio.bt_keeper import BluetoothKeeper
 from app.config import Config
 
 logging.basicConfig(
@@ -44,12 +45,14 @@ def main() -> int:
     app = create_app()
     scheduler = app.extensions["scheduler"]
     audio_stream_server = app.extensions.get("audio_stream_server")
+    bt_keeper = BluetoothKeeper()
 
     def shutdown(_signum=None, _frame=None):
         log.info("shutting down")
         scheduler.shutdown()
         if audio_stream_server is not None:
             audio_stream_server.shutdown()
+        bt_keeper.shutdown()
 
     def handle_signal(signum, frame):
         # Werkzeug's dev server keeps serving unless the process actually
@@ -64,6 +67,7 @@ def main() -> int:
     scheduler.start()
     if audio_stream_server is not None:
         audio_stream_server.start()
+    bt_keeper.start()
     log.info(
         "serving on http://%s:%s (POST /rnk/schedule)", Config.HOST, Config.PORT
     )
