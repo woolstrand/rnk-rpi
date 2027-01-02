@@ -20,5 +20,15 @@ FRAME_BYTES = SAMPLE_RATE * FRAME_MS // 1000 * SAMPLE_WIDTH * CHANNELS
 #: before giving up (camera unreachable, or genuinely has no microphone).
 PROBE_TIMEOUT_S = 5.0
 
+#: When the probe fails (camera still booting, unreachable, ...), retry this
+#: often instead of giving up - the Pi usually boots before the camera.
+PROBE_RETRY_S = 10.0
+
+#: If ffmpeg delivers no audio for this long, the camera stream has stalled
+#: (seen in practice: the RTSP session stays open but stops sending). ffmpeg
+#: is then killed, which ends the client's stream so it reconnects fresh.
+#: Also passed to ffmpeg as its RTSP socket I/O timeout.
+STALL_TIMEOUT_S = 5.0
+
 #: How often the accept loop wakes up to check for a shutdown request.
 ACCEPT_POLL_INTERVAL_S = 1.0

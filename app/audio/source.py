@@ -14,6 +14,8 @@ from __future__ import annotations
 import abc
 import logging
 import subprocess
+import threading
+import time
 from typing import Iterator
 
 from . import capture_constants as constants
@@ -93,8 +95,10 @@ class CameraAudioSource(AudioSource):
         rtsp_url: str,
         sample_rate: int = constants.SAMPLE_RATE,
         channels: int = constants.CHANNELS,
+        stall_timeout_s: float = constants.STALL_TIMEOUT_S,
     ):
         self._rtsp_url = rtsp_url
+        self._stall_timeout_s = stall_timeout_s
         self._sample_rate = sample_rate
         self._channels = channels
         self._proc: subprocess.Popen | None = None
@@ -104,6 +108,7 @@ class CameraAudioSource(AudioSource):
             "ffmpeg",
             "-loglevel", "error",
             "-rtsp_transport", "tcp",
+            "-timeout", str(int(self._stall_timeout_s * 1_000_000)),
             "-i", self._rtsp_url,
             "-vn", "-map", "0:a:0",
             "-ac", str(self._channels),
@@ -118,18 +123,44 @@ class CameraAudioSource(AudioSource):
         except FileNotFoundError as exc:
             raise AudioSourceError("ffmpeg is not installed") from exc
 
+        proc = self._proc
+        self._last_chunk_at = time.monotonic()
+        done = threading.Event()
+        watchdog = threading.Thread(
+            target=self._watchdog, args=(proc, done), name="rnk-audio-watchdog", daemon=True
+        )
+        watchdog.start()
+
         first_chunk = True
         try:
             while True:
-                chunk = self._proc.stdout.read(constants.FRAME_BYTES)
+                chunk = proc.stdout.read(constants.FRAME_BYTES)
                 if not chunk:
                     break
+                self._last_chunk_at = time.monotonic()
                 if first_chunk:
                     log.info("receiving audio from the camera stream (ffmpeg is decoding it)")
                     first_chunk = False
                 yield chunk
         finally:
+            done.set()
             self._terminate()
+
+    def _watchdog(self, proc: subprocess.Popen, done: threading.Event) -> None:
+        """Kill ffmpeg if it stops delivering audio, so frames() ends instead
+        of blocking forever on a stalled camera stream. ffmpeg's own socket
+        timeout doesn't catch a session that stays open but goes quiet, and
+        it doesn't reliably exit on SIGTERM while stuck, hence SIGKILL."""
+        interval = min(1.0, self._stall_timeout_s / 4)
+        while not done.wait(interval):
+            if time.monotonic() - self._last_chunk_at > self._stall_timeout_s:
+                log.warning(
+                    "no audio from the camera for %.0fs; restarting capture",
+                    self._stall_timeout_s,
+                )
+                if proc.poll() is None:
+                    proc.kill()
+                return
 
     def close(self) -> None:
         self._terminate()
@@ -144,7 +175,7 @@ class CameraAudioSource(AudioSource):
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        if proc.returncode not in (None, 0, -15):  # -15 = terminated by us (SIGTERM)
+        if proc.returncode not in (None, 0, -15, -9):  # terminated/killed by us
             stderr = proc.stderr.read() if proc.stderr else b""
             log.error(
                 "ffmpeg audio capture exited unexpectedly (code %s): %s",

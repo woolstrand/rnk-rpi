@@ -170,7 +170,7 @@ def test_stream_server_sends_captured_frames_to_client():
         server.shutdown()
 
 
-def test_stream_server_disabled_when_prestart_check_fails():
+def test_stream_server_waits_while_prestart_check_fails():
     port = _free_port()
 
     def failing_check():
@@ -181,6 +181,7 @@ def test_stream_server_disabled_when_prestart_check_fails():
         prestart_check=failing_check,
         host="127.0.0.1",
         port=port,
+        probe_retry_s=0.05,
     )
     server.start()
     time.sleep(0.2)
@@ -188,3 +189,91 @@ def test_stream_server_disabled_when_prestart_check_fails():
         with socket.create_connection(("127.0.0.1", port), timeout=0.5):
             pass
     server.shutdown()
+
+
+def test_stream_server_retries_prestart_check_until_it_passes():
+    port = _free_port()
+    attempts = []
+
+    def flaky_check():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise AudioSourceError("camera still booting")
+
+    server = AudioStreamServer(
+        source_factory=lambda: _FakeSource([b"ok"]),
+        prestart_check=flaky_check,
+        host="127.0.0.1",
+        port=port,
+        probe_retry_s=0.05,
+    )
+    server.start()
+    try:
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.5) as sock:
+                    sock.settimeout(1)
+                    assert sock.recv(16) == b"ok"
+                break
+            except ConnectionRefusedError:
+                assert time.monotonic() < deadline, "server never started listening"
+                time.sleep(0.05)
+        assert len(attempts) == 3
+    finally:
+        server.shutdown()
+
+
+class _StalledPopen(_FakePopen):
+    """ffmpeg that sends one chunk and then goes quiet until killed."""
+
+    def __init__(self):
+        super().__init__([])
+        self.killed = threading.Event()
+        proc = self
+
+        class _Stdout:
+            sent = False
+
+            def read(self, n):
+                if not self.sent:
+                    self.sent = True
+                    return b"\x00\x00"
+                proc.killed.wait(5)
+                return b""
+
+            def close(self):
+                pass
+
+        self.stdout = _Stdout()
+
+    def kill(self):
+        self.returncode = -9
+        self.killed.set()
+
+
+def test_camera_audio_source_kills_stalled_ffmpeg(monkeypatch):
+    fake_proc = _StalledPopen()
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: fake_proc)
+
+    source = CameraAudioSource("rtsp://fake", stall_timeout_s=0.2)
+    started = time.monotonic()
+    chunks = list(source.frames())
+
+    assert chunks == [b"\x00\x00"]
+    assert fake_proc.killed.is_set()
+    assert time.monotonic() - started < 2
+
+
+def test_camera_audio_source_passes_socket_timeout_to_ffmpeg(monkeypatch):
+    seen = {}
+
+    def fake_popen(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return _FakePopen([])
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    list(CameraAudioSource("rtsp://fake", stall_timeout_s=3).frames())
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("-timeout") + 1] == "3000000"
+    assert cmd.index("-timeout") < cmd.index("-i")

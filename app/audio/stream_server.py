@@ -27,6 +27,7 @@ class AudioStreamServer:
         prestart_check: Optional[Callable[[], None]] = None,
         host: str = constants.STREAM_HOST,
         port: int = constants.STREAM_PORT,
+        probe_retry_s: float = constants.PROBE_RETRY_S,
     ):
         """
         Args:
@@ -34,13 +35,16 @@ class AudioStreamServer:
                 client.
             prestart_check: optional callable run once in the background
                 before the server starts listening (e.g. probing the camera
-                for an audio track). If it raises ``AudioSourceError``, the
-                server logs the error and never starts listening.
+                for an audio track). While it raises ``AudioSourceError`` the
+                server keeps retrying it every ``probe_retry_s`` seconds
+                (the camera often finishes booting after the Pi) and only
+                starts listening once it passes.
         """
         self._source_factory = source_factory
         self._prestart_check = prestart_check
         self._host = host
         self._port = port
+        self._probe_retry_s = probe_retry_s
         self._sock: Optional[socket.socket] = None
         self._thread: Optional[threading.Thread] = None
         self._shutdown_event = threading.Event()
@@ -62,13 +66,31 @@ class AudioStreamServer:
         if self._thread is not None:
             self._thread.join(timeout=2)
 
-    def _run(self) -> None:
-        if self._prestart_check is not None:
+    def _wait_for_source(self) -> bool:
+        """Run the prestart check until it passes; False if shut down first."""
+        if self._prestart_check is None:
+            return True
+        attempt = 0
+        while not self._shutdown_event.is_set():
             try:
                 self._prestart_check()
+                if attempt:
+                    log.info("audio source available after %d retries", attempt)
+                return True
             except AudioSourceError as exc:
-                log.error("audio streaming disabled: %s", exc)
-                return
+                # log the first failure and then about once a minute
+                if attempt % max(1, round(60 / self._probe_retry_s)) == 0:
+                    log.warning(
+                        "audio streaming not available yet (%s); retrying every %.0fs",
+                        exc, self._probe_retry_s,
+                    )
+            attempt += 1
+            self._shutdown_event.wait(self._probe_retry_s)
+        return False
+
+    def _run(self) -> None:
+        if not self._wait_for_source():
+            return
 
         try:
             self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
